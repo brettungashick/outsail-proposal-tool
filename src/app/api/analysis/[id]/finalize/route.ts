@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, requireAnalysisAccess } from '@/lib/access';
 import { prisma } from '@/lib/prisma';
-import { generateComparison, generateStandaloneReview, isApiKeyConfigured } from '@/lib/claude';
+import {
+  generateComparison,
+  generateIncumbentComparison,
+  generateStandaloneReview,
+  isApiKeyConfigured,
+} from '@/lib/claude';
 import { AnalysisResult, ParsedProposal } from '@/types';
 import { validateBody, analysisFinalizeSchema } from '@/lib/schemas';
 import { formatAdvisorAnswers } from '@/lib/advisor-context';
@@ -76,6 +81,7 @@ export async function POST(
   // dispatched), so we run it here within maxDuration and let the client await.
   const projectType = normalizeProjectType(analysis.project.projectType);
   const isStandalone = projectType === 'standalone';
+  const isVsIncumbent = projectType === 'vs_incumbent';
 
   try {
     await prisma.analysis.update({
@@ -83,7 +89,11 @@ export async function POST(
       data: {
         analysisProgress: JSON.stringify({
           stage: 'generating',
-          message: isStandalone ? 'Reviewing the proposal...' : 'Generating comparison table...',
+          message: isStandalone
+            ? 'Reviewing the proposal...'
+            : isVsIncumbent
+              ? 'Comparing current spend against the proposals...'
+              : 'Generating comparison table...',
         }),
       },
     });
@@ -109,6 +119,12 @@ export async function POST(
       });
       analysisResult = standalone;
       reviewData = JSON.stringify(standalone.review);
+    } else if (isVsIncumbent && analysis.project.incumbentVendor) {
+      analysisResult = await generateIncumbentComparison(
+        parsedProposals,
+        analysis.project.incumbentVendor,
+        advisorContext
+      );
     } else {
       analysisResult = await generateComparison(parsedProposals, advisorContext);
     }

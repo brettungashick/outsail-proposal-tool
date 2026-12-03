@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { DOCUMENT_TYPE_OPTIONS } from '@/lib/document-kind';
 
 interface FileUploadProps {
   projectId: string;
@@ -13,11 +14,7 @@ interface VendorOption {
   accentColor: string | null;
 }
 
-const DOCUMENT_TYPES = [
-  { value: 'initial_quote', label: 'Initial Quote' },
-  { value: 'supplemental', label: 'Supplemental Info' },
-  { value: 'updated_quote', label: 'Updated/Revised Quote' },
-];
+const DOCUMENT_TYPES = DOCUMENT_TYPE_OPTIONS;
 
 type InputMode = 'file' | 'text';
 

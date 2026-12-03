@@ -94,6 +94,8 @@ export const projectUpdateSchema = z.object({
   clientName: z.string().min(1).optional(),
   clientEmail: z.string().email().optional().or(z.literal('')).or(z.null()),
   status: z.enum(['draft', 'analyzing', 'clarifying', 'complete']).optional(),
+  // Empty string clears the flag; the PUT handler maps it to null.
+  incumbentVendor: z.string().optional().or(z.null()),
 });
 
 // ── Analysis update schema ──

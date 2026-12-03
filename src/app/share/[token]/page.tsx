@@ -143,7 +143,14 @@ export default function SharePage() {
         {/* Comparison Table - Read Only */}
         <div className="bg-white rounded-xl border border-slate-200 p-6 mb-6">
           <h2 className="font-semibold text-slate-900 mb-4">{mode.tableHeading}</h2>
-          <ComparisonTable data={comparisonData} isEditable={false} onCellEdit={() => {}} vendorColors={vendorColors} vendorLogos={vendorLogos} />
+          <ComparisonTable
+            data={comparisonData}
+            isEditable={false}
+            onCellEdit={() => {}}
+            vendorColors={vendorColors}
+            vendorLogos={vendorLogos}
+            incumbentIndex={comparisonData.incumbentIndex}
+          />
         </div>
 
         {/* Standalone review - Read Only */}

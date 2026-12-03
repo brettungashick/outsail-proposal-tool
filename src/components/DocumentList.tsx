@@ -35,6 +35,8 @@ const docTypeBadge: Record<string, { label: string; color: string }> = {
   initial_quote: { label: 'Initial', color: 'bg-blue-50 text-blue-700' },
   supplemental: { label: 'Supplemental', color: 'bg-amber-50 text-amber-700' },
   updated_quote: { label: 'Revision', color: 'bg-purple-50 text-purple-700' },
+  invoice: { label: 'Invoice', color: 'bg-slate-100 text-slate-700' },
+  current_agreement: { label: 'Current Agreement', color: 'bg-slate-100 text-slate-700' },
 };
 
 function getDocTypeLabel(doc: Document) {

@@ -31,6 +31,11 @@ interface ComparisonTableProps {
   headcountGrowthY2?: number;
   headcountGrowthY3?: number;
   onHeadcountGrowthChange?: (year: 2 | 3, percent: number) => void;
+  /** vs_incumbent: which column holds today's spend. */
+  incumbentIndex?: number;
+  incumbentUpliftY2?: number;
+  incumbentUpliftY3?: number;
+  onIncumbentUpliftChange?: (year: 2 | 3, percent: number) => void;
 }
 
 const TOTALS_SECTION = 'Totals';
@@ -56,7 +61,12 @@ export default function ComparisonTable({
   headcountGrowthY2,
   headcountGrowthY3,
   onHeadcountGrowthChange,
+  incumbentIndex,
+  incumbentUpliftY2,
+  incumbentUpliftY3,
+  onIncumbentUpliftChange,
 }: ComparisonTableProps) {
+  const hasIncumbent = typeof incumbentIndex === 'number' && incumbentIndex >= 0;
   const sectionColors: Record<string, string> = {
     'Software Fees (Recurring)': 'bg-blue-600',
     'Implementation Fees (One-Time)': 'bg-emerald-600',
@@ -91,6 +101,11 @@ export default function ComparisonTable({
                 </div>
               )}
               <p className="text-sm font-semibold text-slate-900">{vendor}</p>
+              {hasIncumbent && data.vendors.indexOf(vendor) === incumbentIndex && (
+                <span className="mt-1 inline-block text-xs bg-slate-800 text-white px-2 py-0.5 rounded-full">
+                  Current
+                </span>
+              )}
             </div>
           );
         })}
@@ -127,18 +142,51 @@ export default function ComparisonTable({
         </div>
       )}
 
+      {/* Renewal uplift — what it costs to stay, not just to switch */}
+      {hasIncumbent && onIncumbentUpliftChange && isEditable && (
+        <div className="flex items-center gap-4 mb-3 px-1 text-sm flex-wrap">
+          <span className="text-slate-500 text-xs font-medium">
+            {data.vendors[incumbentIndex as number]} Renewal Uplift:
+          </span>
+          {([2, 3] as const).map((year) => (
+            <label key={year} className="flex items-center gap-1.5 text-slate-600 text-xs">
+              Year {year}
+              <input
+                type="number"
+                value={(year === 2 ? incumbentUpliftY2 : incumbentUpliftY3) ?? 0}
+                onChange={(e) =>
+                  onIncumbentUpliftChange(year, parseFloat(e.target.value) || 0)
+                }
+                className="w-16 px-1.5 py-1 border border-slate-300 rounded text-xs text-center focus:ring-1 focus:ring-blue-400 outline-none"
+                step="1"
+                min="0"
+              />
+              %
+            </label>
+          ))}
+          <span className="text-xs text-slate-400">
+            Rate increase assumed at renewal, applied to the current column only
+          </span>
+        </div>
+      )}
+
       <table className="w-full border-collapse">
         <thead>
           <tr className="bg-slate-100">
             <th className="px-4 py-3 text-left text-sm font-semibold text-slate-700 border border-slate-200 w-64">
               Category
             </th>
-            {data.vendors.map((vendor) => (
+            {data.vendors.map((vendor, vendorIdx) => (
               <th
                 key={vendor}
-                className="px-4 py-3 text-center text-sm font-semibold text-slate-700 border border-slate-200 min-w-[180px]"
+                className={`px-4 py-3 text-center text-sm font-semibold text-slate-700 border border-slate-200 min-w-[180px] ${
+                  hasIncumbent && vendorIdx === incumbentIndex ? 'bg-slate-200' : ''
+                }`}
               >
                 {vendor}
+                {hasIncumbent && vendorIdx === incumbentIndex && (
+                  <span className="block text-xs font-normal text-slate-500">Current spend</span>
+                )}
               </th>
             ))}
           </tr>
@@ -172,6 +220,7 @@ export default function ComparisonTable({
               onRowReorder={onRowReorder}
               onClearOverride={onClearOverride}
               onAuditClick={onAuditClick}
+              incumbentIndex={hasIncumbent ? incumbentIndex : undefined}
             />
           ))}
         </tbody>
@@ -266,6 +315,7 @@ function SectionBlock({
   onRowReorder,
   onClearOverride,
   onAuditClick,
+  incumbentIndex,
 }: {
   section: TableSection;
   sectionIndex: number;
@@ -284,6 +334,7 @@ function SectionBlock({
   onRowReorder?: (sectionIndex: number, fromIndex: number, toIndex: number) => void;
   onClearOverride?: (si: number, ri: number, vi: number) => void;
   onAuditClick?: (si: number, ri: number, vi: number) => void;
+  incumbentIndex?: number;
 }) {
   const isDiscountSection = section.name === 'Discounts';
   const isTotalsSection = section.name === TOTALS_SECTION;
@@ -362,9 +413,11 @@ function SectionBlock({
                     ? 'bg-slate-50 font-semibold'
                     : row.isPepm
                       ? 'bg-blue-50/50 text-blue-600 text-xs italic'
-                      : isDiscountRow
-                        ? 'bg-amber-50/30'
-                        : 'hover:bg-slate-50/50'
+                      : row.isDelta
+                        ? 'bg-slate-50 font-semibold'
+                        : isDiscountRow
+                          ? 'bg-amber-50/30'
+                          : 'hover:bg-slate-50/50'
             }`}
           >
             <td className="px-4 py-2 border border-slate-200 text-sm text-slate-700">
@@ -438,10 +491,19 @@ function SectionBlock({
                 }
               }
 
+              // On a delta row, tint by direction: green saves money against
+              // today's spend, red costs more. The baseline column has no
+              // amount and stays neutral.
+              let deltaTone = '';
+              if (row.isDelta && typeof val.amount === 'number' && vendorIdx !== incumbentIndex) {
+                if (val.amount < 0) deltaTone = 'bg-green-50';
+                else if (val.amount > 0) deltaTone = 'bg-red-50';
+              }
+
               return (
                 <td
                   key={vendorIdx}
-                  className={`border border-slate-200 ${isToggledOff ? 'opacity-40 line-through' : ''}`}
+                  className={`border border-slate-200 ${deltaTone} ${isToggledOff ? 'opacity-40 line-through' : ''}`}
                 >
                   <EditableCell
                     value={val.display}

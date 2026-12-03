@@ -608,6 +608,19 @@ export default function AnalysisPage() {
     debouncedSaveComparison(newJson);
   };
 
+  const handleIncumbentUpliftChange = (year: 2 | 3, percent: number) => {
+    if (!comparisonData || !analysis) return;
+
+    const updated = structuredClone(comparisonData);
+    if (year === 2) updated.incumbentUpliftY2 = percent;
+    else updated.incumbentUpliftY3 = percent;
+
+    const recalculated = recalculateTable(updated, discountToggles, hiddenRows);
+    const newJson = JSON.stringify(recalculated);
+    setAnalysis({ ...analysis, comparisonData: newJson });
+    debouncedSaveComparison(newJson);
+  };
+
   const handleAuditClick = (sectionIndex: number, rowIndex: number, vendorIndex: number) => {
     if (!comparisonData) return;
     const val = comparisonData.sections[sectionIndex].rows[rowIndex].values[vendorIndex];
@@ -794,6 +807,10 @@ export default function AnalysisPage() {
                 headcountGrowthY2={comparisonData.headcountGrowthY2}
                 headcountGrowthY3={comparisonData.headcountGrowthY3}
                 onHeadcountGrowthChange={canEdit ? handleHeadcountGrowthChange : undefined}
+                incumbentIndex={comparisonData.incumbentIndex}
+                incumbentUpliftY2={comparisonData.incumbentUpliftY2}
+                incumbentUpliftY3={comparisonData.incumbentUpliftY3}
+                onIncumbentUpliftChange={canEdit ? handleIncumbentUpliftChange : undefined}
               />
             </div>
 

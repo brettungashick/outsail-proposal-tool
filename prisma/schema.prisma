@@ -29,6 +29,7 @@ model Project {
   clientEmail String?
   status      String      @default("draft")
   projectType String      @default("comparison") // comparison | standalone | vs_incumbent
+  incumbentVendor String?                         // vs_incumbent: the vendor whose spend is the baseline
   advisorId   String
   advisor     User        @relation(fields: [advisorId], references: [id])
   createdAt   DateTime    @default(now())

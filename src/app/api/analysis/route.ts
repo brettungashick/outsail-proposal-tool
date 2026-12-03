@@ -4,7 +4,8 @@ import { getSessionUser } from '@/lib/access';
 import { prisma } from '@/lib/prisma';
 import { isApiKeyConfigured } from '@/lib/claude';
 import { validateBody, analysisCreateSchema } from '@/lib/schemas';
-import { normalizeProjectType, vendorCountError } from '@/lib/project-mode';
+import { incumbentError, normalizeProjectType, vendorCountError } from '@/lib/project-mode';
+import { mergedDocumentKind } from '@/lib/document-kind';
 
 // Allow up to 5 minutes — parsing several vendor proposals requires multiple
 // Claude calls. Without this the function is killed at the default timeout and
@@ -45,6 +46,15 @@ export async function POST(req: NextRequest) {
   const countError = vendorCountError(project.projectType, activeVendors.size);
   if (countError) {
     return NextResponse.json({ error: countError }, { status: 400 });
+  }
+
+  const baselineError = incumbentError(
+    project.projectType,
+    project.incumbentVendor,
+    Array.from(activeVendors)
+  );
+  if (baselineError) {
+    return NextResponse.json({ error: baselineError }, { status: 400 });
   }
 
   if (!isApiKeyConfigured()) {
@@ -101,7 +111,16 @@ export async function POST(req: NextRequest) {
       vendorDocs[doc.vendorName].push(doc);
     }
 
-    const totalVendors = Object.keys(vendorDocs).length;
+    // The incumbent is the baseline, so it owns the first column. Ordering it
+    // here means the parsed array, the table columns and incumbentIndex all
+    // agree without any later re-indexing.
+    const vendorOrder = Object.keys(vendorDocs).sort((a, b) => {
+      if (a === project.incumbentVendor) return -1;
+      if (b === project.incumbentVendor) return 1;
+      return 0;
+    });
+
+    const totalVendors = vendorOrder.length;
     let vendorsParsed = 0;
     await updateProgress({
       stage: 'parsing',
@@ -111,7 +130,8 @@ export async function POST(req: NextRequest) {
     });
 
     const parsedProposals = [];
-    for (const [vendor, docs] of Object.entries(vendorDocs)) {
+    for (const vendor of vendorOrder) {
+      const docs = vendorDocs[vendor];
       await updateProgress({
         stage: 'parsing',
         vendorsParsed,
@@ -159,7 +179,8 @@ export async function POST(req: NextRequest) {
             mergedText,
             vendor,
             primaryDoc.id,
-            docs.length === 1 ? primaryDoc.fileName : `${vendor} (${docs.length} files)`
+            docs.length === 1 ? primaryDoc.fileName : `${vendor} (${docs.length} files)`,
+            mergedDocumentKind(docs.map((d) => d.documentType))
           );
           for (const doc of docs) {
             await prisma.document.update({
