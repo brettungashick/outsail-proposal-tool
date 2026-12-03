@@ -31,11 +31,13 @@ export async function GET(req: NextRequest, { params }: { params: { token: strin
       name: shareLink.project.name,
       clientName: shareLink.project.clientName,
       status: shareLink.project.status,
+      projectType: shareLink.project.projectType,
     },
     analysis: latestAnalysis
       ? {
           version: latestAnalysis.version,
           comparisonData: latestAnalysis.comparisonData,
+          reviewData: latestAnalysis.reviewData,
           standardizationNotes: latestAnalysis.standardizationNotes,
           vendorNotes: latestAnalysis.vendorNotes,
           nextSteps: latestAnalysis.nextSteps,

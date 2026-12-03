@@ -26,6 +26,10 @@ export const changePasswordSchema = z.object({
 export const projectCreateSchema = z.object({
   clientName: z.string().min(1, 'Company name is required'),
   clientEmail: z.string().email().optional().or(z.literal('')),
+  projectType: z
+    .enum(['comparison', 'standalone', 'vs_incumbent'])
+    .optional()
+    .default('comparison'),
 });
 
 // ── Analysis schemas ──

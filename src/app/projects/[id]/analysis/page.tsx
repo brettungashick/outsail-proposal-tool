@@ -12,8 +12,10 @@ import VendorDetailView from '@/components/VendorDetailView';
 import AuditDrawer from '@/components/AuditDrawer';
 import PromoteToMemory from '@/components/PromoteToMemory';
 import RevisionFeedback from '@/components/RevisionFeedback';
-import { ComparisonTable as ComparisonTableType, Citation, DiscountToggles, HiddenRows, CellStatus, CellAuditEvent, VendorValue } from '@/types';
+import { ComparisonTable as ComparisonTableType, Citation, DiscountToggles, HiddenRows, CellStatus, CellAuditEvent, VendorValue, StandaloneReview } from '@/types';
 import { recalculateTable } from '@/lib/recalculate';
+import { modeConfig } from '@/lib/project-mode';
+import StandaloneReviewSection from '@/components/StandaloneReviewSection';
 import { generateId } from '@/lib/utils';
 
 interface AnalysisData {
@@ -27,8 +29,15 @@ interface AnalysisData {
   citations: string;
   discountToggles: string | null;
   hiddenRows: string | null;
+  reviewData?: string | null;
   createdAt: string;
-  project: { name: string; clientName: string; isOwner?: boolean; isAdmin?: boolean };
+  project: {
+    name: string;
+    clientName: string;
+    projectType?: string;
+    isOwner?: boolean;
+    isAdmin?: boolean;
+  };
 }
 
 type AnalysisTab = 'summary' | 'vendor-detail';
@@ -162,6 +171,18 @@ export default function AnalysisPage() {
     ? JSON.parse(analysis.vendorNotes)
     : {};
   const nextSteps: string[] = analysis?.nextSteps ? JSON.parse(analysis.nextSteps) : [];
+
+  const mode = modeConfig(analysis?.project?.projectType);
+
+  // Only standalone analyses carry a review; older ones and comparisons don't.
+  let review: StandaloneReview | null = null;
+  if (analysis?.reviewData) {
+    try {
+      review = JSON.parse(analysis.reviewData) as StandaloneReview;
+    } catch {
+      review = null;
+    }
+  }
   const citations: Citation[] = analysis?.citations ? JSON.parse(analysis.citations) : [];
 
   const canEdit = isOwner || isAdmin;
@@ -737,7 +758,7 @@ export default function AnalysisPage() {
                   : 'border-transparent text-slate-500 hover:text-slate-700'
               }`}
             >
-              Vendor Detail
+              {mode.type === 'standalone' ? 'Source Documents' : 'Vendor Detail'}
             </button>
           </div>
         </div>
@@ -747,7 +768,7 @@ export default function AnalysisPage() {
             {/* Comparison Table */}
             <div className="bg-white rounded-xl border border-slate-200 p-6 mb-6">
               <div className="flex justify-between items-center mb-4">
-                <h2 className="font-semibold text-slate-900">Side-by-Side Comparison</h2>
+                <h2 className="font-semibold text-slate-900">{mode.tableHeading}</h2>
                 <p className="text-xs text-slate-400">
                   {canEdit ? 'Click any cell to edit · ' : ''}Yellow = To be confirmed
                 </p>
@@ -783,6 +804,17 @@ export default function AnalysisPage() {
                 version={analysis.version}
                 onAccepted={(newId) => fetchAnalysis(newId)}
               />
+            )}
+
+            {/* Standalone review */}
+            {review && (
+              <div className="mb-6">
+                <h2 className="font-semibold text-slate-900 text-lg mb-4">Proposal Review</h2>
+                <StandaloneReviewSection
+                  review={review}
+                  vendorName={comparisonData.vendors[0] || 'the vendor'}
+                />
+              </div>
             )}
 
             {/* Notes */}

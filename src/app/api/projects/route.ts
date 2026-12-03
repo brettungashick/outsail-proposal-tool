@@ -59,6 +59,7 @@ export async function POST(req: NextRequest) {
       name: autoName,
       clientName: validated.data.clientName,
       clientEmail: validated.data.clientEmail || null,
+      projectType: validated.data.projectType,
       advisorId: userId,
     },
   });

@@ -4,18 +4,22 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState, useCallback } from 'react';
 import ComparisonTable from '@/components/ComparisonTable';
 import NotesSection from '@/components/NotesSection';
+import StandaloneReviewSection from '@/components/StandaloneReviewSection';
+import { modeConfig } from '@/lib/project-mode';
 import CitationsSection from '@/components/CitationsSection';
-import { ComparisonTable as ComparisonTableType, Citation } from '@/types';
+import { ComparisonTable as ComparisonTableType, Citation, StandaloneReview } from '@/types';
 
 interface ShareData {
   project: {
     name: string;
     clientName: string;
     status: string;
+    projectType?: string;
   };
   analysis: {
     version: number;
     comparisonData: string;
+    reviewData?: string | null;
     standardizationNotes: string;
     vendorNotes: string;
     nextSteps: string;
@@ -108,6 +112,18 @@ export default function SharePage() {
   const nextSteps: string[] = data.analysis.nextSteps
     ? JSON.parse(data.analysis.nextSteps)
     : [];
+  const mode = modeConfig(data.project.projectType);
+
+  // Standalone analyses carry the review the client is actually here to read.
+  let review: StandaloneReview | null = null;
+  if (data.analysis.reviewData) {
+    try {
+      review = JSON.parse(data.analysis.reviewData) as StandaloneReview;
+    } catch {
+      review = null;
+    }
+  }
+
   const citations: Citation[] = data.analysis.citations
     ? JSON.parse(data.analysis.citations)
     : [];
@@ -126,9 +142,20 @@ export default function SharePage() {
 
         {/* Comparison Table - Read Only */}
         <div className="bg-white rounded-xl border border-slate-200 p-6 mb-6">
-          <h2 className="font-semibold text-slate-900 mb-4">Side-by-Side Comparison</h2>
+          <h2 className="font-semibold text-slate-900 mb-4">{mode.tableHeading}</h2>
           <ComparisonTable data={comparisonData} isEditable={false} onCellEdit={() => {}} vendorColors={vendorColors} vendorLogos={vendorLogos} />
         </div>
+
+        {/* Standalone review - Read Only */}
+        {review && (
+          <div className="mb-6">
+            <h2 className="font-semibold text-slate-900 text-lg mb-4">Proposal Review</h2>
+            <StandaloneReviewSection
+              review={review}
+              vendorName={comparisonData.vendors[0] || 'the vendor'}
+            />
+          </div>
+        )}
 
         {/* Notes - Read Only */}
         <div className="mb-6">

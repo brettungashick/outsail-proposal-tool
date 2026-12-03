@@ -4,6 +4,7 @@ import { getSessionUser } from '@/lib/access';
 import { prisma } from '@/lib/prisma';
 import { isApiKeyConfigured } from '@/lib/claude';
 import { validateBody, analysisCreateSchema } from '@/lib/schemas';
+import { normalizeProjectType, vendorCountError } from '@/lib/project-mode';
 
 // Allow up to 5 minutes — parsing several vendor proposals requires multiple
 // Claude calls. Without this the function is killed at the default timeout and
@@ -33,16 +34,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Project not found' }, { status: 404 });
   }
 
+  const projectType = normalizeProjectType(project.projectType);
+
   // Filter to active documents only
   const activeDocs = project.documents.filter((d) => d.isActive !== false);
 
-  // Count unique vendors among active docs
+  // Count unique vendors among active docs. How many are required depends on
+  // the project's mode — a standalone review deliberately has only one.
   const activeVendors = new Set(activeDocs.map((d) => d.vendorName));
-  if (activeVendors.size < 2) {
-    return NextResponse.json(
-      { error: 'At least 2 vendors with active documents are required for comparison' },
-      { status: 400 }
-    );
+  const countError = vendorCountError(project.projectType, activeVendors.size);
+  if (countError) {
+    return NextResponse.json({ error: countError }, { status: 400 });
   }
 
   if (!isApiKeyConfigured()) {
@@ -198,7 +200,7 @@ export async function POST(req: NextRequest) {
       totalVendors,
       message: 'Generating clarifying questions...',
     });
-    const questions = await generateClarifyingQuestions(parsedProposals);
+    const questions = await generateClarifyingQuestions(parsedProposals, projectType);
 
     await prisma.analysis.update({
       where: { id: analysis.id },

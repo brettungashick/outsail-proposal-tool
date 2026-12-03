@@ -1,6 +1,6 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ComparisonTable, Citation } from '@/types';
+import { ComparisonTable, Citation, ReviewFinding, StandaloneReview } from '@/types';
 
 // OutSail brand palette (see docs/design-system.md) — blue + neutral only.
 const HARBOR: [number, number, number] = [30, 58, 107]; // #1E3A6B
@@ -17,7 +17,9 @@ export function generatePdfBuffer(
   vendorNotes: Record<string, string[]>,
   nextSteps: string[],
   citations: Citation[],
-  projectName: string
+  projectName: string,
+  /** Present only for standalone analyses, which get an extra review section. */
+  review: StandaloneReview | null = null
 ): Buffer {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
@@ -33,7 +35,7 @@ export function generatePdfBuffer(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(14);
   doc.setTextColor(...DEEP_NAVY);
-  doc.text(`Proposal Comparison — ${projectName}`, 14, 24);
+  doc.text(`${review ? 'Proposal Review' : 'Proposal Comparison'} — ${projectName}`, 14, 24);
   doc.setFontSize(8);
   doc.setTextColor(...COOL_GRAY);
   doc.text(`Generated ${new Date().toLocaleDateString()}`, 14, 30);
@@ -67,6 +69,89 @@ export function generatePdfBuffer(
     if (yPos > 180) {
       doc.addPage();
       yPos = 14;
+    }
+  }
+
+  // Review pages — a standalone analysis leads with these findings, so they go
+  // ahead of the notes.
+  if (review) {
+    doc.addPage();
+    yPos = 14;
+
+    const findingBlocks: [string, ReviewFinding[]][] = [
+      ['Cost Nuances & Fine Print', review.costNuances],
+      ['Missing from This Quote', review.missingItems],
+      ['Negotiation Levers', review.negotiationLevers],
+    ];
+
+    for (const [heading, findings] of findingBlocks) {
+      if (findings.length === 0) continue;
+
+      autoTable(doc, {
+        startY: yPos,
+        head: [
+          [
+            {
+              content: heading,
+              colSpan: 4,
+              styles: { fillColor: HARBOR, textColor: WHITE, fontStyle: 'bold', fontSize: 9 },
+            },
+          ],
+          ['Impact', 'Finding', 'Detail', 'Est. annual value'],
+        ],
+        body: findings.map((f) => [
+          (f.severity || 'low').toUpperCase(),
+          f.title || '',
+          f.detail || '',
+          typeof f.estimatedValue === 'number' && f.estimatedValue !== 0
+            ? `$${Math.round(Math.abs(f.estimatedValue)).toLocaleString('en-US')}`
+            : '—',
+        ]),
+        theme: 'grid',
+        styles: { fontSize: 7, cellPadding: 2, textColor: SLATE, valign: 'top' },
+        headStyles: { fillColor: OFF_WHITE, textColor: HARBOR, fontStyle: 'bold', fontSize: 7 },
+        columnStyles: {
+          0: { cellWidth: 18 },
+          1: { cellWidth: 60 },
+          2: { cellWidth: 160 },
+          3: { cellWidth: 25 },
+        },
+        margin: { left: 14, right: 14 },
+      });
+
+      yPos = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
+      if (yPos > 170) {
+        doc.addPage();
+        yPos = 14;
+      }
+    }
+
+    if (review.benchmarks.length > 0) {
+      autoTable(doc, {
+        startY: yPos,
+        head: [
+          [
+            {
+              content: 'Benchmark Context',
+              colSpan: 4,
+              styles: { fillColor: OSBLUE, textColor: WHITE, fontStyle: 'bold', fontSize: 9 },
+            },
+          ],
+          ['Metric', 'This quote', 'Comparable deals', 'Read'],
+        ],
+        body: review.benchmarks.map((b) => [
+          b.metric || '',
+          b.thisQuote || '—',
+          b.benchmark || 'No data',
+          `${(b.verdict || 'no_data').split('_').join(' ')} — ${b.detail || ''}`,
+        ]),
+        theme: 'grid',
+        styles: { fontSize: 7, cellPadding: 2, textColor: SLATE, valign: 'top' },
+        headStyles: { fillColor: OFF_WHITE, textColor: HARBOR, fontStyle: 'bold', fontSize: 7 },
+        columnStyles: { 0: { cellWidth: 45 }, 1: { cellWidth: 30 }, 2: { cellWidth: 60 } },
+        margin: { left: 14, right: 14 },
+      });
+      yPos = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
     }
   }
 

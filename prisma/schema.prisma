@@ -28,6 +28,7 @@ model Project {
   clientName  String
   clientEmail String?
   status      String      @default("draft")
+  projectType String      @default("comparison") // comparison | standalone | vs_incumbent
   advisorId   String
   advisor     User        @relation(fields: [advisorId], references: [id])
   createdAt   DateTime    @default(now())
@@ -75,6 +76,7 @@ model Analysis {
   analysisProgress     String?        // JSON: progress tracking for async processing
   pendingRevision      String?        // JSON: AI revision from advisor feedback, awaiting accept/discard
   revisionHistory      String?        // JSON: feedback rounds that produced this version
+  reviewData           String?        // JSON: StandaloneReview — standalone-mode findings
   createdBy            String
   createdAt            DateTime       @default(now())
   edits                AnalysisEdit[]

@@ -105,6 +105,8 @@ export async function GET() {
     await addColumnSafe('Analysis', 'advisorAnswers', 'TEXT');
     await addColumnSafe('Analysis', 'pendingRevision', 'TEXT');
     await addColumnSafe('Analysis', 'revisionHistory', 'TEXT');
+    await addColumnSafe('Analysis', 'reviewData', 'TEXT');
+    await addColumnSafe('Project', 'projectType', "TEXT NOT NULL DEFAULT 'comparison'");
 
     await prisma.$executeRawUnsafe(`
       CREATE TABLE IF NOT EXISTS "AnalysisEdit" (
