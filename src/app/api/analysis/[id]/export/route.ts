@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, requireAnalysisAccess } from '@/lib/access';
 import { prisma } from '@/lib/prisma';
+import { StandaloneReview } from '@/types';
 import { generateExcelBuffer } from '@/lib/export-excel';
 import { generatePdfBuffer } from '@/lib/export-pdf';
 
@@ -35,6 +36,18 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const citations = analysis.citations ? JSON.parse(analysis.citations) : [];
   const projectName = analysis.project.name;
 
+  // Standalone analyses carry a review layer; comparisons leave this null and
+  // the exporters fall back to their original output.
+  let review: StandaloneReview | null = null;
+  if (analysis.reviewData) {
+    try {
+      review = JSON.parse(analysis.reviewData) as StandaloneReview;
+    } catch {
+      review = null;
+    }
+  }
+  const docLabel = review ? 'Review' : 'Comparison';
+
   try {
     if (format === 'pdf') {
       const buffer = generatePdfBuffer(
@@ -43,12 +56,13 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         vendorNotes,
         nextSteps,
         citations,
-        projectName
+        projectName,
+        review
       );
       return new NextResponse(new Uint8Array(buffer), {
         headers: {
           'Content-Type': 'application/pdf',
-          'Content-Disposition': `attachment; filename="${projectName} - Comparison.pdf"`,
+          'Content-Disposition': `attachment; filename="${projectName} - ${docLabel}.pdf"`,
         },
       });
     } else {
@@ -58,12 +72,13 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         vendorNotes,
         nextSteps,
         citations,
-        projectName
+        projectName,
+        review
       );
       return new NextResponse(new Uint8Array(buffer), {
         headers: {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'Content-Disposition': `attachment; filename="${projectName} - Comparison.xlsx"`,
+          'Content-Disposition': `attachment; filename="${projectName} - ${docLabel}.xlsx"`,
         },
       });
     }

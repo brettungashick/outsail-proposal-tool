@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { ComparisonTable, Citation } from '@/types';
+import { ComparisonTable, Citation, StandaloneReview } from '@/types';
 import { formatCurrency } from '@/lib/utils';
 
 export function generateExcelBuffer(
@@ -8,14 +8,19 @@ export function generateExcelBuffer(
   vendorNotes: Record<string, string[]>,
   nextSteps: string[],
   citations: Citation[],
-  projectName: string
+  projectName: string,
+  /** Present only for standalone analyses, which get extra review sheets. */
+  review: StandaloneReview | null = null
 ): Buffer {
   const wb = XLSX.utils.book_new();
 
   // Sheet 1: Comparison Table
   const compRows: (string | number | null)[][] = [];
   // Title row
-  compRows.push([`${projectName} — Proposal Comparison`, ...comparisonData.vendors.map(() => '')]);
+  compRows.push([
+    `${projectName} — ${review ? 'Proposal Review' : 'Proposal Comparison'}`,
+    ...comparisonData.vendors.map(() => ''),
+  ]);
   // Header
   compRows.push(['Category', ...comparisonData.vendors]);
   if (comparisonData.normalizedHeadcount) {
@@ -38,7 +43,51 @@ export function generateExcelBuffer(
     { wch: 40 },
     ...comparisonData.vendors.map(() => ({ wch: 25 })),
   ];
-  XLSX.utils.book_append_sheet(wb, compSheet, 'Comparison');
+  XLSX.utils.book_append_sheet(wb, compSheet, review ? 'Cost Breakdown' : 'Comparison');
+
+  // Review sheets (standalone only)
+  if (review) {
+    const reviewRows: (string | number)[][] = [
+      ['Category', 'Impact', 'Finding', 'Detail', 'Est. annual value'],
+    ];
+    const blocks: [string, typeof review.costNuances][] = [
+      ['Cost nuance', review.costNuances],
+      ['Missing item', review.missingItems],
+      ['Negotiation lever', review.negotiationLevers],
+    ];
+    for (const [category, findings] of blocks) {
+      for (const f of findings) {
+        reviewRows.push([
+          category,
+          f.severity || 'low',
+          f.title || '',
+          f.detail || '',
+          typeof f.estimatedValue === 'number' && f.estimatedValue !== 0
+            ? Math.round(Math.abs(f.estimatedValue))
+            : '',
+        ]);
+      }
+    }
+    const reviewSheet = XLSX.utils.aoa_to_sheet(reviewRows);
+    reviewSheet['!cols'] = [{ wch: 18 }, { wch: 10 }, { wch: 45 }, { wch: 90 }, { wch: 16 }];
+    XLSX.utils.book_append_sheet(wb, reviewSheet, 'Review');
+
+    const benchRows: string[][] = [
+      ['Metric', 'This quote', 'Comparable deals', 'Verdict', 'Detail'],
+    ];
+    for (const b of review.benchmarks) {
+      benchRows.push([
+        b.metric || '',
+        b.thisQuote || '',
+        b.benchmark || 'No data',
+        (b.verdict || 'no_data').split('_').join(' '),
+        b.detail || '',
+      ]);
+    }
+    const benchSheet = XLSX.utils.aoa_to_sheet(benchRows);
+    benchSheet['!cols'] = [{ wch: 28 }, { wch: 16 }, { wch: 40 }, { wch: 16 }, { wch: 70 }];
+    XLSX.utils.book_append_sheet(wb, benchSheet, 'Benchmarks');
+  }
 
   // Sheet 2: Vendor Notes
   const vnRows: string[][] = [['Vendor', 'Note']];

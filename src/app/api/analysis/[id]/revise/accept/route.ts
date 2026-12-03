@@ -84,6 +84,10 @@ export async function POST(
         discountToggles: JSON.stringify(discountToggles),
         hiddenRows: JSON.stringify(hiddenRows),
         parsedProposals: analysis.parsedProposals,
+        // A revision reworks the cost table from advisor feedback; the
+        // standalone review's findings describe the source document, so they
+        // carry forward unchanged.
+        reviewData: analysis.reviewData,
         clarifyingQuestions: analysis.clarifyingQuestions,
         advisorAnswers: analysis.advisorAnswers,
         revisionHistory: JSON.stringify(history),

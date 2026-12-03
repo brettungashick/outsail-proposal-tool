@@ -9,6 +9,7 @@ import ShareManager from '@/components/ShareManager';
 import ClarifyingReview from '@/components/ClarifyingReview';
 import AnalysisLoadingOverlay from '@/components/AnalysisLoadingOverlay';
 import Sidebar from '@/components/Sidebar';
+import { modeConfig, vendorCountError } from '@/lib/project-mode';
 
 interface Document {
   id: string;
@@ -52,6 +53,7 @@ interface Project {
   clientName: string;
   clientEmail: string | null;
   status: string;
+  projectType?: string;
   documents: Document[];
   analyses: Analysis[];
   shareLinks: ShareLink[];
@@ -271,6 +273,14 @@ export default function ProjectPage() {
   const isComplete = latestAnalysis?.status === 'complete';
   const isFailed = latestAnalysis?.status === 'failed';
   const canEdit = project.isOwner || project.isAdmin;
+  const mode = modeConfig(project.projectType);
+
+  // The server gates on distinct vendors among active documents, so mirror that
+  // here rather than counting documents — otherwise the button and the API
+  // disagree about whether a project is ready.
+  const activeDocs = project.documents.filter((d) => d.isActive !== false);
+  const activeVendorCount = new Set(activeDocs.map((d) => d.vendorName)).size;
+  const gateError = vendorCountError(project.projectType, activeVendorCount);
 
   return (
     <Sidebar>
@@ -294,6 +304,14 @@ export default function ProjectPage() {
                 {isClarifying && (
                   <span className="text-xs bg-amber-100 text-amber-700 px-2 py-1 rounded-full">Needs Review</span>
                 )}
+                {mode.type !== 'comparison' && (
+                  <span
+                    className="text-xs bg-outsail-blue/10 text-outsail-blue-dark px-2 py-1 rounded-full"
+                    title={mode.description}
+                  >
+                    {mode.shortLabel}
+                  </span>
+                )}
               </div>
               <p className="text-sm text-slate-500">
                 Client: {project.clientName}
@@ -303,7 +321,7 @@ export default function ProjectPage() {
               </p>
             </div>
             <div className="flex gap-3">
-              {canEdit && project.documents.length >= 2 && !isClarifying && !blocked && (
+              {canEdit && !gateError && !isClarifying && !blocked && (
                 <button
                   onClick={handleAnalyze}
                   disabled={analyzing}
@@ -374,8 +392,16 @@ export default function ProjectPage() {
             {canEdit && (
               <div className="lg:col-span-1">
                 <div className="bg-white rounded-xl border border-slate-200 p-6">
-                  <h2 className="font-semibold text-slate-900 mb-4">Upload Proposal</h2>
+                  <h2 className="font-semibold text-slate-900 mb-1">
+                    {mode.type === 'standalone' ? 'Upload Quote' : 'Upload Proposal'}
+                  </h2>
+                  <p className="text-xs text-slate-500 mb-4">{mode.uploadHint}</p>
                   <FileUpload projectId={projectId} onUploadComplete={fetchProject} />
+                  {gateError && activeDocs.length > 0 && !isClarifying && (
+                    <p className="mt-4 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                      {gateError}
+                    </p>
+                  )}
                 </div>
               </div>
             )}

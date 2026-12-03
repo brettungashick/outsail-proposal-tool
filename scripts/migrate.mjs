@@ -7,6 +7,9 @@ import { createClient } from '@libsql/client';
 const COLUMNS = [
   ['Analysis', 'pendingRevision', 'TEXT'],
   ['Analysis', 'revisionHistory', 'TEXT'],
+  ['Analysis', 'reviewData', 'TEXT'],
+  // A NOT NULL column needs a default for SQLite to backfill existing rows.
+  ['Project', 'projectType', "TEXT NOT NULL DEFAULT 'comparison'"],
 ];
 
 const url = process.env.TURSO_DATABASE_URL;

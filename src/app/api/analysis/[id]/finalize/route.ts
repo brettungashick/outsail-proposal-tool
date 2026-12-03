@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, requireAnalysisAccess } from '@/lib/access';
 import { prisma } from '@/lib/prisma';
-import { generateComparison, isApiKeyConfigured } from '@/lib/claude';
-import { ParsedProposal } from '@/types';
+import { generateComparison, generateStandaloneReview, isApiKeyConfigured } from '@/lib/claude';
+import { AnalysisResult, ParsedProposal } from '@/types';
 import { validateBody, analysisFinalizeSchema } from '@/lib/schemas';
 import { formatAdvisorAnswers } from '@/lib/advisor-context';
+import { normalizeProjectType } from '@/lib/project-mode';
+import { formatBenchmarkContext, loadBenchmarkContext } from '@/lib/benchmark-context';
 
 // Generating the comparison is a single large Claude call — give it headroom so
 // the function isn't killed mid-flight, which would leave the analysis stuck.
@@ -72,17 +74,44 @@ export async function POST(
   // Generate the comparison inline. A serverless "fire-and-forget" background
   // fetch is unreliable (the function can be frozen before the request is
   // dispatched), so we run it here within maxDuration and let the client await.
+  const projectType = normalizeProjectType(analysis.project.projectType);
+  const isStandalone = projectType === 'standalone';
+
   try {
     await prisma.analysis.update({
       where: { id },
       data: {
-        analysisProgress: JSON.stringify({ stage: 'generating', message: 'Generating comparison table...' }),
+        analysisProgress: JSON.stringify({
+          stage: 'generating',
+          message: isStandalone ? 'Reviewing the proposal...' : 'Generating comparison table...',
+        }),
       },
     });
 
     const parsedProposals: ParsedProposal[] = JSON.parse(analysis.parsedProposals || '[]');
     const advisorContext = formatAdvisorAnswers(answers, analysis.clarifyingQuestions);
-    const analysisResult = await generateComparison(parsedProposals, advisorContext);
+
+    let analysisResult: AnalysisResult;
+    let reviewData: string | null = null;
+
+    if (isStandalone && parsedProposals.length > 0) {
+      // With no second vendor on the table, the firm's own completed deals are
+      // the only honest reference point for whether this quote is priced well.
+      const benchmarks = await loadBenchmarkContext({
+        subjectVendors: parsedProposals.map((p) => p.vendorName),
+        subjectHeadcount: parsedProposals[0].headcount,
+        excludeProjectId: analysis.projectId,
+      });
+
+      const standalone = await generateStandaloneReview(parsedProposals[0], {
+        advisorContext,
+        benchmarkContext: formatBenchmarkContext(benchmarks),
+      });
+      analysisResult = standalone;
+      reviewData = JSON.stringify(standalone.review);
+    } else {
+      analysisResult = await generateComparison(parsedProposals, advisorContext);
+    }
 
     await prisma.analysis.update({
       where: { id },
@@ -93,6 +122,7 @@ export async function POST(
         vendorNotes: JSON.stringify(analysisResult.vendorNotes),
         nextSteps: JSON.stringify(analysisResult.nextSteps),
         citations: JSON.stringify(analysisResult.citations),
+        reviewData,
         analysisProgress: JSON.stringify({ stage: 'complete', message: 'Analysis complete' }),
       },
     });

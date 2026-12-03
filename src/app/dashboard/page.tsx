@@ -4,6 +4,12 @@ import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import Sidebar from '@/components/Sidebar';
+import { ProjectType } from '@/types';
+import { PROJECT_MODES } from '@/lib/project-mode';
+
+// vs_incumbent ships next; it needs the incumbent flag and delta rows that
+// aren't built yet, so it isn't offered here until then.
+const SELECTABLE_MODES: ProjectType[] = ['comparison', 'standalone'];
 import ProjectCard from '@/components/ProjectCard';
 
 interface Project {
@@ -27,7 +33,11 @@ export default function DashboardPage() {
   const [teamProjects, setTeamProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
-  const [newProject, setNewProject] = useState({ clientName: '', clientEmail: '' });
+  const [newProject, setNewProject] = useState<{
+    clientName: string;
+    clientEmail: string;
+    projectType: ProjectType;
+  }>({ clientName: '', clientEmail: '', projectType: 'comparison' });
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<SortBy>('date_desc');
@@ -78,7 +88,7 @@ export default function DashboardPage() {
     if (res.ok) {
       const project = await res.json();
       setShowModal(false);
-      setNewProject({ clientName: '', clientEmail: '' });
+      setNewProject({ clientName: '', clientEmail: '', projectType: 'comparison' });
       router.push(`/projects/${project.id}`);
     }
     setCreating(false);
@@ -251,6 +261,32 @@ export default function DashboardPage() {
             <div className="bg-white rounded-xl p-6 w-full max-w-md mx-4">
               <h2 className="text-lg font-semibold text-slate-900 mb-4">New Project</h2>
               <form onSubmit={handleCreate} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-2">
+                    What kind of analysis is this?
+                  </label>
+                  <div className="space-y-2">
+                    {SELECTABLE_MODES.map((type) => {
+                      const mode = PROJECT_MODES[type];
+                      const selected = newProject.projectType === type;
+                      return (
+                        <button
+                          key={type}
+                          type="button"
+                          onClick={() => setNewProject({ ...newProject, projectType: type })}
+                          className={`w-full text-left px-3 py-2.5 rounded-lg border transition ${
+                            selected
+                              ? 'border-outsail-blue bg-outsail-blue/5 ring-1 ring-outsail-blue'
+                              : 'border-slate-300 hover:border-slate-400'
+                          }`}
+                        >
+                          <p className="text-sm font-medium text-slate-900">{mode.label}</p>
+                          <p className="text-xs text-slate-500 mt-0.5">{mode.description}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">
                     Company Name

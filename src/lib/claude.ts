@@ -1,5 +1,13 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { ParsedProposal, AnalysisResult, ClarifyingQuestion, ComparisonTable } from '@/types';
+import {
+  ParsedProposal,
+  AnalysisResult,
+  ClarifyingQuestion,
+  ComparisonTable,
+  ProjectType,
+  StandaloneReview,
+  StandaloneReviewResult,
+} from '@/types';
 import { extractJsonPayload, repairTruncatedJson } from '@/lib/json-recovery';
 
 const anthropic = new Anthropic({
@@ -515,6 +523,127 @@ ${comparisonSchema(vendorNames, targetHeadcount)}`;
   return result;
 }
 
+/**
+ * The review layer that carries a standalone analysis.
+ *
+ * With no second vendor to compare against, the table alone says little — the
+ * value is in explaining what the quote really costs over three years, what
+ * the fine print does to that number, what a complete quote would contain that
+ * this one doesn't, and where there is room to push.
+ */
+function standaloneReviewSchema(vendorName: string, hasBenchmarks: boolean): string {
+  return `ADD one more top-level key, "review", alongside the keys above. This is the most important part of a standalone review:
+
+"review": {
+  "costNuances": [
+    {
+      "id": "nuance_1",
+      "title": "<short, specific headline, e.g. '7% annual uplift from Year 2'>",
+      "detail": "<2-4 sentences: what the contract says, and what it does to the cost the client would actually pay>",
+      "severity": "<high|medium|low — high if it materially changes cost or locks the client in>",
+      "citation": { "documentId": "<doc id>", "documentName": "<doc name>", "vendorName": "${vendorName}", "excerpt": "<the exact clause or line>" },
+      "estimatedValue": <annual dollar impact as a number, or null if it cannot be computed from the quote>
+    }
+  ],
+  "missingItems": [
+    {
+      "id": "missing_1",
+      "title": "<the absent line item, e.g. 'Benefits carrier feeds not priced'>",
+      "detail": "<why its absence matters and what it typically costs, flagged as an estimate>",
+      "severity": "<high|medium|low>",
+      "citation": null,
+      "estimatedValue": <typical dollar cost if you can state a defensible range midpoint, else null>
+    }
+  ],
+  "negotiationLevers": [
+    {
+      "id": "lever_1",
+      "title": "<the specific ask, e.g. 'Cap annual uplift at 3%'>",
+      "detail": "<how to ask, and the number from this quote that justifies it>",
+      "severity": "<high|medium|low — rank by likely savings, high first>",
+      "citation": <citation object or null>,
+      "estimatedValue": <annual dollars the ask is worth, or null>
+    }
+  ],
+  "benchmarks": [
+    {
+      "metric": "<Effective PEPM | Implementation (one-time) | Year 1 total | 3-year total>",
+      "thisQuote": "<this quote's figure, formatted, e.g. '$14.20'>",
+      "benchmark": "<the comparable figure from the benchmark data, e.g. 'median $11.40, range $9.10–$13.75 (n=6)'>",
+      "verdict": "<above_market|in_range|below_market|no_data>",
+      "detail": "<one or two sentences on what the gap means for this client>"
+    }
+  ]
+}
+
+RULES FOR THE REVIEW:
+- costNuances: look for auto-renewal and the notice window to cancel, annual uplift/escalator clauses, PEPM floors or headcount minimums (the client pays for N seats even when below), contract term and early-termination terms, exactly what a bundled or "included" line actually covers, overage and out-of-scope rates, whether implementation is fixed-fee or time-and-materials, invoicing and payment timing, and any data-export or offboarding fee. Report ONLY what the document supports. If the quote is silent on something that matters, that belongs in missingItems, not here.
+- missingItems: measure this quote against what a complete HRIS/payroll quote contains. Commonly absent and expensive later: benefits carrier feeds, GL/accounting integration, 401(k) integration, historical data conversion, year-end tax filing and W-2s, COBRA and ACA administration, open-enrollment support, administrator training, sandbox/test environment, custom reports, and ongoing integration maintenance. Only list items genuinely absent from or unpriced in this quote. Say plainly when a cost figure is a general estimate rather than something the vendor quoted.
+- negotiationLevers: every lever must cite a number from this quote. Rank high severity first by likely savings. Prefer concrete, winnable asks (waive or cap the uplift, convert a one-time fee to bundled, extend the discount beyond Year 1, cap implementation at a fixed fee, add a termination-for-convenience window) over generic advice like "negotiate harder".
+- Generate 3-8 entries for each of costNuances, missingItems and negotiationLevers. If a category genuinely has nothing to report, return an empty array rather than padding it.
+- NEVER invent a contract term that is not in the source document, and never state a benchmark figure that is not in the benchmark data below.
+${
+  hasBenchmarks
+    ? '- benchmarks: use ONLY the figures in the BENCHMARK DATA block below. Compare this quote against them for each metric where both sides exist. Keep the peer set anonymous — refer to "comparable deals", never to client names.'
+    : '- benchmarks: there is no benchmark data for this quote, so return a single entry with metric "Effective PEPM", verdict "no_data", and a detail explaining that this firm has no comparable completed deals on file yet. Do NOT invent market figures from general knowledge.'
+}`;
+}
+
+/**
+ * Review a single vendor's quote on its own merits.
+ *
+ * Produces the same cost table shape as a comparison (one column, so the
+ * recalculation engine, editing, exports and sharing all work unchanged) plus
+ * the standalone review layer.
+ */
+export async function generateStandaloneReview(
+  parsedProposal: ParsedProposal,
+  options: { advisorContext?: string; benchmarkContext?: string } = {}
+): Promise<StandaloneReviewResult> {
+  const { advisorContext, benchmarkContext } = options;
+  const vendorName = parsedProposal.vendorName;
+  const targetHeadcount = medianHeadcount([parsedProposal]);
+  const hasBenchmarks = !!benchmarkContext?.trim();
+
+  const prompt = `You are an expert HRIS/HR Tech advisor reviewing a SINGLE vendor quote from "${vendorName}" for a client. The client is not running a competitive process — they have one quote in hand and need to understand what it really costs, what the fine print does to that number, what it leaves out, and where they can push back.
+
+${comparisonRules(targetHeadcount)}
+
+PARSED PROPOSAL:
+${JSON.stringify(parsedProposal, null, 2)}
+${advisorContext ? `\n${advisorContext}\n\nIMPORTANT: Use the advisor's clarifications above to resolve ambiguities, fill in missing data, and adjust your analysis accordingly. The advisor has domain expertise — prioritize their input over assumptions.\n` : ''}${hasBenchmarks ? `\n${benchmarkContext}\n` : ''}
+${comparisonSchema([vendorName], targetHeadcount)}
+
+${standaloneReviewSchema(vendorName, hasBenchmarks)}
+
+NOTE ON THE SINGLE-VENDOR TABLE: there is only one vendor, so every "values" array has exactly one entry. Build the same sections you would for a comparison — the client still needs annualized software fees, a full implementation breakdown, recurring service fees, discounts and three-year totals. Where the quote says nothing about a line item, use "To be confirmed" and raise it in the review rather than omitting the row silently.
+
+For "vendorNotes", use "${vendorName}" as the only key and record discrepancies, gaps and unknowns found in the quote.`;
+
+  const result = await requestComparison<StandaloneReviewResult>(
+    prompt,
+    'Building the standalone review',
+    'The review was too long for the AI to finish. Shorten the answers on the ' +
+      'review step (upload long documents as supplemental files instead of pasting ' +
+      'their text) and finalize again.'
+  );
+
+  validateAndFixComparison(result, [parsedProposal], targetHeadcount);
+  normalizeStandaloneReview(result);
+  return result;
+}
+
+/** Guarantee the review blocks exist and are arrays, whatever the model returned. */
+function normalizeStandaloneReview(result: StandaloneReviewResult): void {
+  const review = result.review || ({} as StandaloneReview);
+  result.review = {
+    costNuances: Array.isArray(review.costNuances) ? review.costNuances : [],
+    missingItems: Array.isArray(review.missingItems) ? review.missingItems : [],
+    negotiationLevers: Array.isArray(review.negotiationLevers) ? review.negotiationLevers : [],
+    benchmarks: Array.isArray(review.benchmarks) ? review.benchmarks : [],
+  };
+}
+
 export interface RevisionResult extends AnalysisResult {
   changeSummary: string[];
 }
@@ -615,24 +744,42 @@ In addition to the fields above, include a top-level "changeSummary" array of sh
 }
 
 export async function generateClarifyingQuestions(
-  parsedProposals: ParsedProposal[]
+  parsedProposals: ParsedProposal[],
+  projectType: ProjectType = 'comparison'
 ): Promise<ClarifyingQuestion[]> {
   const vendorNames = parsedProposals.map((p) => p.vendorName);
+  const isStandalone = projectType === 'standalone';
 
-  const prompt = `You are an expert HRIS/HR Tech proposal analyst reviewing ${parsedProposals.length} parsed vendor proposals from: ${vendorNames.join(', ')}.
+  // A single-quote review has no cross-vendor discrepancies to ask about, and
+  // the gaps that matter are the ones hiding in that one document's fine print.
+  const intro = isStandalone
+    ? `You are an expert HRIS/HR Tech advisor reviewing a SINGLE vendor quote from "${vendorNames[0]}" for a client who is not running a competitive process.
 
-Before generating a final comparison, you need to identify any areas of uncertainty, missing data, ambiguities, or assumptions that an experienced advisor should review.
+Before producing the review, identify what an experienced advisor should confirm — missing pricing, ambiguous terms, and anything the quote leaves unsaid that changes the real cost.`
+    : `You are an expert HRIS/HR Tech proposal analyst reviewing ${parsedProposals.length} parsed vendor proposals from: ${vendorNames.join(', ')}.
 
-PARSED PROPOSALS:
-${JSON.stringify(parsedProposals, null, 2)}
+Before generating a final comparison, you need to identify any areas of uncertainty, missing data, ambiguities, or assumptions that an experienced advisor should review.`;
 
-Analyze the proposals and generate clarifying questions. Focus on:
-
-1. **Missing Data**: Key pricing fields that are null or "To be confirmed" — ask if the advisor has this info from emails, calls, or other docs.
+  const focusAreas = isStandalone
+    ? `1. **Missing Data**: Key pricing fields that are null or "To be confirmed" — ask if the advisor has this info from emails, calls, or other docs.
+2. **Ambiguities**: Pricing that could be read more than one way (unclear if a fee is monthly vs annual, per-employee vs flat, one-time vs recurring).
+3. **Discrepancies**: Figures inside this quote that don't reconcile — a total that doesn't match its line items, a discount with no stated basis, a module listed twice.
+4. **Assumptions**: Things the review would otherwise have to assume (headcount, contract term, whether an unpriced module is included or simply absent).
+5. **General**: Contract terms the quote hints at but doesn't spell out — renewal, uplift, minimums, termination — that the advisor may know from the vendor conversation.`
+    : `1. **Missing Data**: Key pricing fields that are null or "To be confirmed" — ask if the advisor has this info from emails, calls, or other docs.
 2. **Ambiguities**: Pricing that could be interpreted multiple ways (e.g., unclear if a fee is monthly vs annual, per-employee vs flat).
 3. **Discrepancies**: Differences between vendors that seem unusual (e.g., one vendor includes a module free that others charge for — is it truly included or missing from their quote?).
 4. **Assumptions**: Things the AI would need to assume for the comparison (e.g., headcount normalization, contract term alignment, how to handle price ranges).
-5. **General**: Any other observations the advisor should verify before the comparison is finalized.
+5. **General**: Any other observations the advisor should verify before the comparison is finalized.`;
+
+  const prompt = `${intro}
+
+PARSED PROPOSAL${isStandalone ? '' : 'S'}:
+${JSON.stringify(parsedProposals, null, 2)}
+
+Analyze the ${isStandalone ? 'quote' : 'proposals'} and generate clarifying questions. Focus on:
+
+${focusAreas}
 
 RULES:
 - Generate between 3-8 questions. Focus on the most impactful items.
@@ -640,6 +787,7 @@ RULES:
 - Each question should be actionable — the advisor can either provide a concrete answer or confirm the AI's suggested default.
 - Do NOT ask generic questions. Every question should be grounded in something specific from the parsed data.
 - Sort by importance: missing data and discrepancies first, assumptions last.
+- ${isStandalone ? 'There is only one vendor, so set "vendorName" to that vendor or null.' : 'Set "vendorName" to the vendor a question is about, or null when it applies to all.'}
 
 Return ONLY valid JSON (no markdown, no explanation) as an array:
 [
@@ -648,7 +796,7 @@ Return ONLY valid JSON (no markdown, no explanation) as an array:
     "category": "missing_data|ambiguity|discrepancy|assumption|general",
     "vendorName": "<specific vendor name or null if applies to all>",
     "question": "<the question for the advisor>",
-    "context": "<brief explanation of why this matters for the comparison>",
+    "context": "<brief explanation of why this matters for the analysis>",
     "suggestedDefault": "<what the AI would assume if the advisor skips this, or null>"
   }
 ]`;
