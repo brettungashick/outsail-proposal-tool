@@ -54,12 +54,32 @@ const args = [
   UCP_SEGUIN_CLIENT_NAME,
 ] as const;
 
+/**
+ * The same analysis with the review stripped off, which is what a multi-vendor
+ * comparison looks like to the exporter. Lets the comparison-mode layout be
+ * checked without a second fixture.
+ */
+const comparisonArgs = [
+  UCP_SEGUIN_TABLE,
+  UCP_SEGUIN_STANDARDIZATION_NOTES,
+  UCP_SEGUIN_VENDOR_NOTES,
+  UCP_SEGUIN_NEXT_STEPS,
+  UCP_SEGUIN_CITATIONS,
+  UCP_SEGUIN_PROJECT_NAME,
+  null,
+  UCP_SEGUIN_CLIENT_NAME,
+] as const;
+
 async function main() {
   // The exporters' arity grew with the restyle (clientName); spreading keeps
   // this script working against both the old and new signatures.
   const pdf = (generatePdfBuffer as (...a: unknown[]) => Buffer)(...args);
   fs.writeFileSync(path.join(outDir, `${label}.pdf`), pdf);
   console.log(`${label}.pdf  ${(pdf.length / 1024).toFixed(1)} KB`);
+
+  const comparisonPdf = (generatePdfBuffer as (...a: unknown[]) => Buffer)(...comparisonArgs);
+  fs.writeFileSync(path.join(outDir, `${label}-comparison.pdf`), comparisonPdf);
+  console.log(`${label}-comparison.pdf  ${(comparisonPdf.length / 1024).toFixed(1)} KB`);
 
   const xlsxResult = (generateExcelBuffer as (...a: unknown[]) => Buffer | Promise<Buffer>)(...args);
   const xlsx = await Promise.resolve(xlsxResult);

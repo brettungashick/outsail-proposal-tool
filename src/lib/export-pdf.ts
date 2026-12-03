@@ -1,5 +1,5 @@
 import jsPDF from 'jspdf';
-import autoTable, { CellHookData, RowInput, Styles } from 'jspdf-autotable';
+import autoTable, { CellHookData, RowInput, Styles, UserOptions } from 'jspdf-autotable';
 import { Citation, ComparisonTable, ReviewFinding, StandaloneReview, TableRow } from '@/types';
 import { BRAND, EXPORT_FOOTER, EXPORT_FOOTER_COMPARISON, Pill, impactPill, verdictPill } from '@/lib/brand';
 import { FontSetup, registerInter } from '@/lib/pdf-font';
@@ -359,29 +359,83 @@ function drawCostSections(ctx: Ctx, table: ComparisonTable, startY: number): num
   return y;
 }
 
+// ─── One section, one page ───────────────────────────────────────────────────
+
+/**
+ * Open a fresh page and head it. Each narrative section gets its own page so a
+ * reader can put one in front of a client without the one before it bleeding in.
+ */
+function startSectionPage(ctx: Ctx, title: string): number {
+  ctx.doc.addPage();
+  return sectionHeading(ctx, title, PAGE_TOP, 0);
+}
+
+/** Table options, built fresh per attempt so the font size can vary. */
+type TableBuild = (ctx: Ctx, fontSize: number, startY: number) => UserOptions;
+
+/** Type sizes tried in order; the last is the floor. */
+const FIT_SIZES = [8, 7.4, 6.9, 6.5];
+
+/**
+ * Does this table fit on one page at this size?
+ *
+ * Measured by drawing it on a throwaway document — autoTable's layout depends
+ * on real font metrics, so estimating from string lengths is not reliable
+ * enough to lay out a client deliverable.
+ */
+function fitsOnOnePage(ctx: Ctx, build: TableBuild, fontSize: number, startY: number): boolean {
+  try {
+    const scratch = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const scratchCtx: Ctx = {
+      doc: scratch,
+      font: registerInter(scratch),
+      footerLabel: ctx.footerLabel,
+    };
+    autoTable(scratch, build(scratchCtx, fontSize, startY));
+    const pages = (scratch as unknown as { internal: { getNumberOfPages: () => number } })
+      .internal.getNumberOfPages();
+    return pages === 1;
+  } catch (error) {
+    // If measurement fails, fall back to drawing at full size rather than
+    // shrinking text on a guess.
+    console.error('[pdf] could not measure table fit:', error);
+    return true;
+  }
+}
+
+/**
+ * Draw a table sized to sit on a single page, stepping the type down when it
+ * would otherwise spill. Nothing is ever dropped: content that will not fit
+ * even at the smallest size simply flows onto another page.
+ */
+function renderFitted(ctx: Ctx, build: TableBuild, startY: number): number {
+  for (let i = 0; i < FIT_SIZES.length; i++) {
+    const size = FIT_SIZES[i];
+    const isFloor = i === FIT_SIZES.length - 1;
+    if (isFloor || fitsOnOnePage(ctx, build, size, startY)) {
+      autoTable(ctx.doc, build(ctx, size, startY));
+      return lastY(ctx.doc) + 9;
+    }
+  }
+  return startY;
+}
+
 // ─── Review tables ───────────────────────────────────────────────────────────
 
-function drawFindings(ctx: Ctx, title: string, findings: ReviewFinding[], startY: number): number {
-  if (findings.length === 0) return startY;
-  const { doc } = ctx;
-
-  const y = sectionHeading(ctx, title, startY);
-
-  const body: RowInput[] = findings.map((f) => [
-    '', // pill drawn in didDrawCell
-    text(ctx, f.title || ''),
-    text(ctx, f.detail || ''),
-    typeof f.estimatedValue === 'number' && f.estimatedValue !== 0
-      ? `$${Math.round(Math.abs(f.estimatedValue)).toLocaleString('en-US')}`
-      : '—',
-  ]);
-
-  autoTable(doc, {
-    startY: y,
+function findingsTable(title: string, findings: ReviewFinding[]): TableBuild {
+  return (ctx, fontSize, startY) => ({
+    startY,
     head: [['IMPACT', 'FINDING', 'DETAIL', 'EST. ANNUAL VALUE']],
-    body,
+    body: findings.map((f) => [
+      '', // pill drawn in didDrawCell
+      text(ctx, f.title || ''),
+      text(ctx, f.detail || ''),
+      typeof f.estimatedValue === 'number' && f.estimatedValue !== 0
+        ? `$${Math.round(Math.abs(f.estimatedValue)).toLocaleString('en-US')}`
+        : '\u2014',
+    ]) as RowInput[],
     theme: 'plain',
-    styles: { ...baseStyles(ctx), textColor: BRAND.body },
+    styles: { ...baseStyles(ctx), fontSize, textColor: BRAND.body },
     headStyles: headStyles(ctx),
     columnStyles: {
       0: { cellWidth: 20 },
@@ -406,29 +460,26 @@ function drawFindings(ctx: Ctx, title: string, findings: ReviewFinding[], startY
       }
     },
   });
-
-  return lastY(doc) + 9;
 }
 
-function drawBenchmarks(ctx: Ctx, review: StandaloneReview, startY: number): number {
-  if (review.benchmarks.length === 0) return startY;
-  const { doc } = ctx;
+function drawFindings(ctx: Ctx, title: string, findings: ReviewFinding[]): void {
+  if (findings.length === 0) return;
+  const y = startSectionPage(ctx, title);
+  renderFitted(ctx, findingsTable(title, findings), y);
+}
 
-  const y = sectionHeading(ctx, 'Benchmark Context', startY);
-
-  const body: RowInput[] = review.benchmarks.map((b) => [
-    text(ctx, b.metric || ''),
-    text(ctx, b.thisQuote || '—'),
-    text(ctx, b.benchmark || 'No data'),
-    text(ctx, b.detail || ''),
-  ]);
-
-  autoTable(doc, {
-    startY: y,
+function benchmarksTable(review: StandaloneReview): TableBuild {
+  return (ctx, fontSize, startY) => ({
+    startY,
     head: [['METRIC', 'THIS QUOTE', 'COMPARABLE DEALS', 'READ']],
-    body,
+    body: review.benchmarks.map((b) => [
+      text(ctx, b.metric || ''),
+      text(ctx, b.thisQuote || '\u2014'),
+      text(ctx, b.benchmark || 'No data'),
+      text(ctx, b.detail || ''),
+    ]) as RowInput[],
     theme: 'plain',
-    styles: { ...baseStyles(ctx), textColor: BRAND.body },
+    styles: { ...baseStyles(ctx), fontSize, textColor: BRAND.body },
     headStyles: headStyles(ctx),
     columnStyles: {
       0: { cellWidth: 42, textColor: BRAND.navy, fontStyle: emphasis(ctx) },
@@ -437,8 +488,9 @@ function drawBenchmarks(ctx: Ctx, review: StandaloneReview, startY: number): num
       // Room above the text for the verdict pill.
       3: { cellWidth: 119, cellPadding: { top: 8.4, right: 3, bottom: 2.6, left: 3 } },
     },
-    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP, bottom: PAGE_H - CONTENT_BOTTOM },
+    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP + 4, bottom: PAGE_H - CONTENT_BOTTOM },
     rowPageBreak: 'avoid',
+    didDrawPage: (data) => drawContinued(ctx, 'Benchmarks', data.pageNumber),
     didDrawCell: (data) => {
       drawHeadDivider(ctx, data);
       if (data.section !== 'body') return;
@@ -448,46 +500,55 @@ function drawBenchmarks(ctx: Ctx, review: StandaloneReview, startY: number): num
       }
     },
   });
+}
 
-  return lastY(doc) + 9;
+function drawBenchmarks(ctx: Ctx, review: StandaloneReview): void {
+  if (review.benchmarks.length === 0) return;
+  const y = startSectionPage(ctx, 'Benchmarks');
+  renderFitted(ctx, benchmarksTable(review), y);
 }
 
 // ─── Note lists ──────────────────────────────────────────────────────────────
 
-/**
- * Bulleted prose, rendered through autoTable so that pagination is handled per
- * item. The previous version drew these by hand and only checked the cursor
- * before a block, which is how a Next Steps bullet ended up printed over the
- * page footer.
- */
-function drawNotes(ctx: Ctx, title: string, notes: string[], startY: number): number {
-  if (notes.length === 0) return startY;
-  const { doc } = ctx;
-
-  const y = sectionHeading(ctx, title, startY, 30);
-
-  autoTable(doc, {
-    startY: y,
-    body: notes.map((note) => ['•', text(ctx, note)]),
+function notesTable(title: string, notes: string[]): TableBuild {
+  return (ctx, fontSize, startY) => ({
+    startY,
+    body: notes.map((note) => ['\u2022', text(ctx, note)]) as RowInput[],
     theme: 'plain',
-    styles: { ...baseStyles(ctx), textColor: BRAND.body, fontSize: 8 },
+    styles: { ...baseStyles(ctx), fontSize, textColor: BRAND.body },
     columnStyles: {
       0: { cellWidth: 5, textColor: BRAND.accent },
       1: { cellWidth: CONTENT_W - 5 },
     },
-    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP, bottom: PAGE_H - CONTENT_BOTTOM },
+    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP + 4, bottom: PAGE_H - CONTENT_BOTTOM },
     rowPageBreak: 'auto',
+    didDrawPage: (data) => drawContinued(ctx, title, data.pageNumber),
   });
-
-  return lastY(doc) + 9;
 }
 
-function drawVendorNotes(ctx: Ctx, vendorNotes: Record<string, string[]>, startY: number): number {
+/**
+ * Bulleted prose on its own page, rendered through autoTable so pagination is
+ * handled per item. The original drew these by hand and only checked the
+ * cursor before a block, which is how a Next Steps bullet ended up printed
+ * across the page footer.
+ */
+function drawNotes(ctx: Ctx, title: string, notes: string[]): void {
+  if (notes.length === 0) return;
+  const y = startSectionPage(ctx, title);
+  renderFitted(ctx, notesTable(title, notes), y);
+}
+
+/**
+ * Vendor notes keep their per-vendor sub-headings, so this is several tables
+ * rather than one and is not auto-fitted; with a vendor per column in a
+ * comparison it is routinely longer than a page and flows.
+ */
+function drawVendorNotes(ctx: Ctx, vendorNotes: Record<string, string[]>): void {
   const entries = Object.entries(vendorNotes).filter(([, notes]) => notes.length > 0);
-  if (entries.length === 0) return startY;
+  if (entries.length === 0) return;
   const { doc } = ctx;
 
-  let y = sectionHeading(ctx, 'Vendor Notes', startY, 30);
+  let y = startSectionPage(ctx, 'Vendor Notes');
 
   for (const [vendor, notes] of entries) {
     if (y + 16 > CONTENT_BOTTOM) {
@@ -502,7 +563,7 @@ function drawVendorNotes(ctx: Ctx, vendorNotes: Record<string, string[]>, startY
 
     autoTable(doc, {
       startY: y,
-      body: notes.map((note) => ['•', text(ctx, note)]),
+      body: notes.map((note) => ['\u2022', text(ctx, note)]),
       theme: 'plain',
       styles: { ...baseStyles(ctx), textColor: BRAND.body, fontSize: 8 },
       columnStyles: {
@@ -515,41 +576,6 @@ function drawVendorNotes(ctx: Ctx, vendorNotes: Record<string, string[]>, startY
 
     y = lastY(doc) + 7;
   }
-
-  return y + 2;
-}
-
-function drawCitations(ctx: Ctx, citations: Citation[], startY: number): number {
-  if (citations.length === 0) return startY;
-  const { doc } = ctx;
-
-  const y = sectionHeading(ctx, 'Source Citations', startY, 30);
-
-  autoTable(doc, {
-    startY: y,
-    head: [['VENDOR', 'DOCUMENT', 'EXCERPT']],
-    body: citations.map((c) => [
-      text(ctx, c.vendorName || ''),
-      text(ctx, c.documentName || ''),
-      text(ctx, c.excerpt || ''),
-    ]),
-    theme: 'plain',
-    styles: { ...baseStyles(ctx), textColor: BRAND.body },
-    headStyles: headStyles(ctx),
-    columnStyles: {
-      0: { cellWidth: 32, textColor: BRAND.navy, fontStyle: emphasis(ctx) },
-      1: { cellWidth: 55 },
-      2: { cellWidth: CONTENT_W - 87 },
-    },
-    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP, bottom: PAGE_H - CONTENT_BOTTOM },
-    rowPageBreak: 'auto',
-    didDrawCell: (data) => {
-      drawHeadDivider(ctx, data);
-      if (data.section === 'body') drawRowDivider(ctx, data);
-    },
-  });
-
-  return lastY(doc) + 9;
 }
 
 // ─── Footer ──────────────────────────────────────────────────────────────────
@@ -604,19 +630,21 @@ export function generatePdfBuffer(
   );
 
   y = drawSummaryStrip(ctx, summaryCards(comparisonData), y);
-  y = drawCostSections(ctx, comparisonData, y);
+  drawCostSections(ctx, comparisonData, y);
 
+  // The narrative sections differ by what the document is for. A single quote
+  // is read for its fine print and what it leaves out; a side-by-side is read
+  // for how the columns were made comparable and what to do next. Showing both
+  // sets in both documents made each one noisier than it needed to be.
   if (review) {
-    y = drawFindings(ctx, 'Cost Nuances & Fine Print', review.costNuances, y);
-    y = drawFindings(ctx, 'Missing from This Quote', review.missingItems, y);
-    y = drawFindings(ctx, 'Negotiation Levers', review.negotiationLevers, y);
-    y = drawBenchmarks(ctx, review, y);
+    drawFindings(ctx, 'Fine Print', review.costNuances);
+    drawFindings(ctx, 'To Be Clarified', review.missingItems);
+    drawBenchmarks(ctx, review);
+  } else {
+    drawNotes(ctx, 'Standardization Notes', standardizationNotes);
+    drawVendorNotes(ctx, vendorNotes);
+    drawNotes(ctx, 'Next Steps', nextSteps);
   }
-
-  y = drawNotes(ctx, 'Standardization Notes', standardizationNotes, y);
-  y = drawVendorNotes(ctx, vendorNotes, y);
-  y = drawNotes(ctx, 'Next Steps', nextSteps, y);
-  drawCitations(ctx, citations, y);
 
   drawFooters(ctx);
 
