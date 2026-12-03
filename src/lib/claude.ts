@@ -419,14 +419,14 @@ function comparisonSchema(vendorNames: string[], targetHeadcount: number | null)
     ]
   },
   "standardizationNotes": [
-    "<describe each adjustment made for apples-to-apples comparison>"
+    "<adjustment made for apples-to-apples comparison, written as a headline then the detail>"
   ],
   "vendorNotes": {
-    "${vendorNames[0]}": ["<vendor-specific discrepancies, gaps, unknowns>"],
-    ${vendorNames.slice(1).map((v) => `"${v}": ["<vendor-specific discrepancies, gaps, unknowns>"]`).join(',\n    ')}
+    "${vendorNames[0]}": ["<vendor-specific discrepancy, gap or unknown, written as a headline then the detail>"],
+    ${vendorNames.slice(1).map((v) => `"${v}": ["<vendor-specific discrepancy, gap or unknown, written as a headline then the detail>"]`).join(',\n    ')}
   },
   "nextSteps": [
-    "<actionable suggestion for the client, e.g. 'Contact VendorX to clarify Y'>"
+    "<action for the client, written as a headline then the detail>"
   ],
   "citations": [
     {
@@ -489,7 +489,14 @@ For Totals:
 - Year 3 = Same as Year 2 (recurring costs only, no first-year discounts, no implementation fees)
 - 3-Year Total = Year 1 + Year 2 + Year 3
 
-If any component of a total is "To be confirmed", mark the total as "To be confirmed" too and note which components are missing.`;
+If any component of a total is "To be confirmed", mark the total as "To be confirmed" too and note which components are missing.
+
+HOW TO WRITE standardizationNotes, vendorNotes AND nextSteps:
+- Each entry is ONE string of two parts: a short headline sentence under 110 characters that states the point, then one or two sentences of detail carrying the figures behind it. The export renders the first sentence as a bold heading and the rest as supporting text, so the first sentence must stand alone and the rest must still read as a complete thought.
+- The headline must say something specific. "Headcount was normalized" is useless; "Headcount normalized to 600 across all three vendors" is not. Never open with filler like "Note that", "Please be aware" or "It should be mentioned".
+- Put the numbers in the detail, not the headline: which figure moved, from what to what, and what it means for the comparison.
+- For nextSteps, open with the imperative action ("Challenge UKG on the 690 Launch Quantity."), then say what to ask for and the figure at stake.
+- Do not restate a row the table already shows unless you are explaining why it is not comparable. Every entry should tell the reader something the table alone does not.`;
 }
 
 /**

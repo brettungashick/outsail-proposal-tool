@@ -20,6 +20,16 @@ import {
   UCP_SEGUIN_TABLE,
   UCP_SEGUIN_VENDOR_NOTES,
 } from './fixtures/ucp-seguin';
+import {
+  COMPARISON_CITATIONS,
+  COMPARISON_CLIENT_NAME,
+  COMPARISON_NEXT_STEPS,
+  COMPARISON_PROJECT_NAME,
+  COMPARISON_STANDARDIZATION_NOTES,
+  COMPARISON_TABLE,
+  COMPARISON_VENDOR_COLORS,
+  COMPARISON_VENDOR_NOTES,
+} from './fixtures/comparison';
 
 const outDir = process.argv[2];
 const label = process.argv[3] || 'export';
@@ -54,20 +64,17 @@ const args = [
   UCP_SEGUIN_CLIENT_NAME,
 ] as const;
 
-/**
- * The same analysis with the review stripped off, which is what a multi-vendor
- * comparison looks like to the exporter. Lets the comparison-mode layout be
- * checked without a second fixture.
- */
+/** A real three-vendor comparison, which the single-quote fixture cannot test. */
 const comparisonArgs = [
-  UCP_SEGUIN_TABLE,
-  UCP_SEGUIN_STANDARDIZATION_NOTES,
-  UCP_SEGUIN_VENDOR_NOTES,
-  UCP_SEGUIN_NEXT_STEPS,
-  UCP_SEGUIN_CITATIONS,
-  UCP_SEGUIN_PROJECT_NAME,
+  COMPARISON_TABLE,
+  COMPARISON_STANDARDIZATION_NOTES,
+  COMPARISON_VENDOR_NOTES,
+  COMPARISON_NEXT_STEPS,
+  COMPARISON_CITATIONS,
+  COMPARISON_PROJECT_NAME,
   null,
-  UCP_SEGUIN_CLIENT_NAME,
+  COMPARISON_CLIENT_NAME,
+  COMPARISON_VENDOR_COLORS,
 ] as const;
 
 async function main() {
