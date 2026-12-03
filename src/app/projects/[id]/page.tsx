@@ -9,7 +9,7 @@ import ShareManager from '@/components/ShareManager';
 import ClarifyingReview from '@/components/ClarifyingReview';
 import AnalysisLoadingOverlay from '@/components/AnalysisLoadingOverlay';
 import Sidebar from '@/components/Sidebar';
-import { modeConfig, vendorCountError } from '@/lib/project-mode';
+import { incumbentError, modeConfig, vendorCountError } from '@/lib/project-mode';
 
 interface Document {
   id: string;
@@ -54,6 +54,7 @@ interface Project {
   clientEmail: string | null;
   status: string;
   projectType?: string;
+  incumbentVendor?: string | null;
   documents: Document[];
   analyses: Analysis[];
   shareLinks: ShareLink[];
@@ -77,6 +78,7 @@ export default function ProjectPage() {
   const [deleting, setDeleting] = useState(false);
   const [progressMessage, setProgressMessage] = useState('');
   const [stuck, setStuck] = useState(false);
+  const [savingIncumbent, setSavingIncumbent] = useState(false);
 
   useEffect(() => {
     if (authStatus === 'unauthenticated') router.push('/login');
@@ -176,6 +178,20 @@ export default function ProjectPage() {
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.status, project?.analyses, fetchProject, projectId, router]);
+
+  const handleSetIncumbent = async (vendorName: string) => {
+    setSavingIncumbent(true);
+    try {
+      await fetch(`/api/projects/${projectId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ incumbentVendor: vendorName }),
+      });
+      await fetchProject();
+    } finally {
+      setSavingIncumbent(false);
+    }
+  };
 
   const handleDeleteDocument = async (docId: string) => {
     await fetch(`/api/documents/${docId}`, { method: 'DELETE' });
@@ -279,8 +295,10 @@ export default function ProjectPage() {
   // here rather than counting documents — otherwise the button and the API
   // disagree about whether a project is ready.
   const activeDocs = project.documents.filter((d) => d.isActive !== false);
-  const activeVendorCount = new Set(activeDocs.map((d) => d.vendorName)).size;
-  const gateError = vendorCountError(project.projectType, activeVendorCount);
+  const activeVendorNames = Array.from(new Set(activeDocs.map((d) => d.vendorName)));
+  const gateError =
+    vendorCountError(project.projectType, activeVendorNames.length) ||
+    incumbentError(project.projectType, project.incumbentVendor, activeVendorNames);
 
   return (
     <Sidebar>
@@ -387,6 +405,42 @@ export default function ProjectPage() {
         </div>
 
         {/* Tab Content */}
+        {activeTab === 'documents' && mode.type === 'vs_incumbent' && canEdit && (
+          <div className="bg-white rounded-xl border border-slate-200 p-5 mb-6">
+            <h2 className="font-semibold text-slate-900 text-sm mb-1">Which vendor is the incumbent?</h2>
+            <p className="text-xs text-slate-500 mb-3">
+              Their invoices or current agreement become the baseline. Every proposal is measured
+              against that spend, and their implementation fees are treated as already paid.
+            </p>
+            {activeVendorNames.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                Upload a document first — vendors appear here once they have files.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {activeVendorNames.map((vendorName) => {
+                  const selected = project.incumbentVendor === vendorName;
+                  return (
+                    <button
+                      key={vendorName}
+                      onClick={() => handleSetIncumbent(selected ? '' : vendorName)}
+                      disabled={savingIncumbent}
+                      className={`px-3 py-1.5 rounded-lg text-sm border transition disabled:opacity-50 ${
+                        selected
+                          ? 'border-slate-800 bg-slate-800 text-white'
+                          : 'border-slate-300 text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      {vendorName}
+                      {selected && <span className="ml-1.5 text-xs opacity-80">· Current</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {activeTab === 'documents' && (
           <div className={`grid grid-cols-1 ${canEdit ? 'lg:grid-cols-3' : ''} gap-6`}>
             {canEdit && (

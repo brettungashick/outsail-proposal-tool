@@ -95,6 +95,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       clientName: validated.data.clientName,
       clientEmail: validated.data.clientEmail,
       status: validated.data.status,
+      // An empty selection clears the incumbent rather than storing ''.
+      incumbentVendor:
+        validated.data.incumbentVendor === undefined
+          ? undefined
+          : validated.data.incumbentVendor || null,
     },
   });
 

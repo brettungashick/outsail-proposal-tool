@@ -24,6 +24,7 @@ export async function GET() {
     `ALTER TABLE "Analysis" ADD COLUMN "reviewData" TEXT`,
     // Project columns
     `ALTER TABLE "Project" ADD COLUMN "projectType" TEXT NOT NULL DEFAULT 'comparison'`,
+    `ALTER TABLE "Project" ADD COLUMN "incumbentVendor" TEXT`,
     // Document columns
     `ALTER TABLE "Document" ADD COLUMN "fileSize" INTEGER`,
     `ALTER TABLE "Document" ADD COLUMN "ingestionStatus" TEXT NOT NULL DEFAULT 'uploaded'`,

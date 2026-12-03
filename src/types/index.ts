@@ -19,6 +19,8 @@ export interface TableRow {
   isSectionSubtotal?: boolean;
   isDiscount?: boolean;
   isPepm?: boolean;
+  /** A difference against the incumbent's cost, not a cost in its own right. */
+  isDelta?: boolean;
 }
 
 export interface TableSection {
@@ -34,6 +36,19 @@ export interface ComparisonTable {
   auditLog?: CellAuditEvent[];
   headcountGrowthY2?: number; // percentage, e.g. 5 for 5%
   headcountGrowthY3?: number;
+  /**
+   * vs_incumbent mode: index into `vendors` of the column holding today's
+   * spend. Every other column is measured against it. Undefined in the other
+   * modes, which have no baseline.
+   */
+  incumbentIndex?: number;
+  /**
+   * Renewal uplift the incumbent is assumed to apply, as a percentage. Applied
+   * to the incumbent's recurring costs on top of headcount growth, so staying
+   * put is not modelled as free. Defaults to 0 — flat — until an advisor sets it.
+   */
+  incumbentUpliftY2?: number;
+  incumbentUpliftY3?: number;
 }
 
 export interface Citation {

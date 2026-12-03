@@ -10,6 +10,7 @@ const COLUMNS = [
   ['Analysis', 'reviewData', 'TEXT'],
   // A NOT NULL column needs a default for SQLite to backfill existing rows.
   ['Project', 'projectType', "TEXT NOT NULL DEFAULT 'comparison'"],
+  ['Project', 'incumbentVendor', 'TEXT'],
 ];
 
 const url = process.env.TURSO_DATABASE_URL;

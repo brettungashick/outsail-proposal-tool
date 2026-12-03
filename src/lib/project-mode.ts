@@ -103,3 +103,34 @@ export function vendorCountError(
 
   return null;
 }
+
+/**
+ * Check that a vs-incumbent project knows which vendor is the baseline.
+ * Returns an advisor-facing message, or null when the setup is workable.
+ */
+export function incumbentError(
+  projectType: string | null | undefined,
+  incumbentVendor: string | null | undefined,
+  activeVendors: string[]
+): string | null {
+  if (normalizeProjectType(projectType) !== 'vs_incumbent') return null;
+
+  const incumbent = incumbentVendor?.trim();
+  if (!incumbent) {
+    return 'Flag which vendor is the incumbent before analyzing.';
+  }
+
+  const match = activeVendors.some((v) => v.trim() === incumbent);
+  if (!match) {
+    return (
+      `${incumbent} is flagged as the incumbent but has no active documents. ` +
+      'Upload their invoices or current agreement, or pick a different incumbent.'
+    );
+  }
+
+  if (activeVendors.length < 2) {
+    return 'Upload at least one proposal to compare against the current spend.';
+  }
+
+  return null;
+}

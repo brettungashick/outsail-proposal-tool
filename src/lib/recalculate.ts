@@ -326,33 +326,44 @@ export function recalculateTable(
     const growthY2 = (result.headcountGrowthY2 || 0) / 100;
     const growthY3 = (result.headcountGrowthY3 || 0) / 100;
 
+    // Staying with the incumbent is not free: they typically raise rates at
+    // renewal. That uplift compounds with headcount growth and applies only to
+    // the baseline column, so the challengers aren't credited with it.
+    const isIncumbent = result.incumbentIndex === vi;
+    const upliftY2 = isIncumbent ? (result.incumbentUpliftY2 || 0) / 100 : 0;
+    const upliftY3 = isIncumbent ? (result.incumbentUpliftY3 || 0) / 100 : 0;
+    const factorY2 = (1 + growthY2) * (1 + upliftY2) - 1;
+    const factorY3 = (1 + growthY3) * (1 + upliftY3) - 1;
+
     const scaleResult = (r: SumResult, factor: number): SumResult => ({
       sum: Math.round(r.sum * (1 + factor)),
       hasTbc: r.hasTbc,
       tbcCount: r.tbcCount,
     });
 
-    // Y2 = base * (1 + growthY2)
-    const y2SoftwareResult = scaleResult(softwareResult, growthY2);
-    const y2ServiceResult = scaleResult(serviceResult, growthY2);
+    // Y2 = base * (1 + growthY2) * (1 + incumbent uplift)
+    const y2SoftwareResult = scaleResult(softwareResult, factorY2);
+    const y2ServiceResult = scaleResult(serviceResult, factorY2);
     const y2Result = addResults(y2SoftwareResult, y2ServiceResult, recurringDiscounts);
 
-    // Y3 = Y2 * (1 + growthY3) — additive, not independent from base
-    const y3SoftwareResult = scaleResult(y2SoftwareResult, growthY3);
-    const y3ServiceResult = scaleResult(y2ServiceResult, growthY3);
+    // Y3 = Y2 * (1 + growthY3) * (1 + incumbent uplift) — additive, not
+    // independent from base
+    const y3SoftwareResult = scaleResult(y2SoftwareResult, factorY3);
+    const y3ServiceResult = scaleResult(y2ServiceResult, factorY3);
     const y3Result = addResults(y3SoftwareResult, y3ServiceResult, recurringDiscounts);
 
     const total3yrResult = addResults(y1Result, y2Result, y3Result);
 
-    const y2Factor = (1 + growthY2).toFixed(2);
-    const y3CompoundFactor = ((1 + growthY2) * (1 + growthY3)).toFixed(2);
+    const y2Factor = (1 + factorY2).toFixed(2);
+    const y3CompoundFactor = ((1 + factorY2) * (1 + factorY3)).toFixed(2);
+    const upliftNote = isIncumbent && (upliftY2 || upliftY3) ? ' incl. renewal uplift' : '';
 
     const totalsMap: Record<string, { result: SumResult; formula: string }> = {
       year1_before_discounts: { result: y1BeforeResult, formula: 'software_subtotal + impl_subtotal + service_subtotal' },
       year1_discounts: { result: allDiscounts, formula: 'SUM(enabled_discounts)' },
       year1: { result: y1Result, formula: 'year1_before_discounts + year1_discounts' },
-      year2: { result: y2Result, formula: `(software + service)×${y2Factor} + recurring_discounts` },
-      year3: { result: y3Result, formula: `(software + service)×${y3CompoundFactor} + recurring_discounts` },
+      year2: { result: y2Result, formula: `(software + service)×${y2Factor}${upliftNote} + recurring_discounts` },
+      year3: { result: y3Result, formula: `(software + service)×${y3CompoundFactor}${upliftNote} + recurring_discounts` },
       total3yr: { result: total3yrResult, formula: 'year1 + year2 + year3' },
     };
 
@@ -365,5 +376,144 @@ export function recalculateTable(
     }
   }
 
+  // Deltas are derived from the finished totals, so a manually overridden total
+  // is reflected in the difference the advisor sees.
+  if (
+    typeof result.incumbentIndex === 'number' &&
+    result.incumbentIndex >= 0 &&
+    result.incumbentIndex < vendorCount
+  ) {
+    ensureDeltaRows(totalsSection, result.incumbentIndex, vendorCount);
+  }
+
   return result;
+}
+
+/** Each delta row and the total it measures. */
+const DELTA_ROWS: { id: string; label: string; sourceId: string }[] = [
+  { id: 'delta_year1', label: 'Δ Year 1 vs. Current', sourceId: 'year1' },
+  { id: 'delta_year2', label: 'Δ Year 2 vs. Current', sourceId: 'year2' },
+  { id: 'delta_year3', label: 'Δ Year 3 vs. Current', sourceId: 'year3' },
+  { id: 'delta_total3yr', label: 'Δ 3-Year vs. Current', sourceId: 'total3yr' },
+];
+
+/** Sign the amount explicitly: '+' reads as "costs more", '-' as a saving. */
+function formatDelta(amount: number): string {
+  if (amount === 0) return '$0';
+  return amount > 0 ? `+${formatCurrency(amount)}` : formatCurrency(amount);
+}
+
+function deltaNote(delta: number, baseline: number): string | null {
+  if (delta === 0) return 'Same as current';
+  if (baseline === 0) return null;
+  const pct = Math.round((delta / Math.abs(baseline)) * 100);
+  if (pct === 0) return delta > 0 ? 'Slightly more than current' : 'Slightly less than current';
+  return delta > 0 ? `${pct}% more than current` : `${Math.abs(pct)}% less than current`;
+}
+
+/**
+ * Add or refresh the "vs. current" rows in the Totals section.
+ *
+ * Each row sits directly beneath the total it measures. The incumbent's own
+ * cell is the baseline, not a zero — showing "$0" there would read as free.
+ */
+function ensureDeltaRows(
+  totalsSection: TableSection,
+  incumbentIndex: number,
+  vendorCount: number
+): void {
+  for (const spec of DELTA_ROWS) {
+    const sourceIdx = totalsSection.rows.findIndex((r) => r.id === spec.sourceId);
+    if (sourceIdx < 0) continue;
+    const sourceRow = totalsSection.rows[sourceIdx];
+    const baselineVal = sourceRow.values[incumbentIndex];
+
+    const values: VendorValue[] = [];
+    for (let vi = 0; vi < vendorCount; vi++) {
+      const existing = totalsSection.rows.find((r) => r.id === spec.id)?.values[vi];
+      const base: VendorValue = existing || {
+        amount: null,
+        display: '',
+        note: null,
+        citation: null,
+        isConfirmed: true,
+      };
+
+      if (vi === incumbentIndex) {
+        values.push({
+          ...base,
+          amount: null,
+          display: 'Baseline',
+          status: 'na' as const,
+          note: 'Current spend — everything else is measured against this',
+          isConfirmed: true,
+        });
+        continue;
+      }
+
+      const challengerVal = sourceRow.values[vi];
+      const baselineAmount = baselineVal?.amount ?? null;
+      const challengerAmount = challengerVal?.amount ?? null;
+      const baselineConfirmed = baselineVal?.isConfirmed ?? true;
+      const challengerConfirmed = challengerVal?.isConfirmed ?? true;
+
+      // An unconfirmed total is a partial sum — real line items are missing
+      // from it. Differencing two partial sums produces a confident-looking
+      // number that points the wrong way, so withhold the figure and say which
+      // side is incomplete. The provisional value goes in the note, not the
+      // amount, so nothing downstream treats it as settled.
+      if (
+        baselineAmount === null ||
+        challengerAmount === null ||
+        !baselineConfirmed ||
+        !challengerConfirmed
+      ) {
+        const provisional =
+          baselineAmount !== null && challengerAmount !== null
+            ? ` (provisionally ${formatDelta(challengerAmount - baselineAmount)})`
+            : '';
+        const side =
+          baselineAmount === null || !baselineConfirmed
+            ? 'Current spend is incomplete'
+            : 'Proposed cost is incomplete';
+        values.push({
+          ...base,
+          amount: null,
+          display: 'To be confirmed',
+          status: 'tbc' as const,
+          note: `${side}${provisional}`,
+          isConfirmed: false,
+        });
+        continue;
+      }
+
+      const delta = challengerAmount - baselineAmount;
+      values.push({
+        ...base,
+        amount: delta,
+        display: formatDelta(delta),
+        status: 'currency' as const,
+        note: deltaNote(delta, baselineAmount),
+        isConfirmed: true,
+        audit: {
+          ...(base.audit || { sources: [], override: null, formula: null }),
+          formula: `${spec.sourceId}[this vendor] - ${spec.sourceId}[current]`,
+        },
+      });
+    }
+
+    const existingIdx = totalsSection.rows.findIndex((r) => r.id === spec.id);
+    if (existingIdx >= 0) {
+      totalsSection.rows[existingIdx].values = values;
+      totalsSection.rows[existingIdx].isDelta = true;
+      totalsSection.rows[existingIdx].label = spec.label;
+    } else {
+      totalsSection.rows.splice(sourceIdx + 1, 0, {
+        id: spec.id,
+        label: spec.label,
+        values,
+        isDelta: true,
+      });
+    }
+  }
 }

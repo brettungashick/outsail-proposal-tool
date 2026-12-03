@@ -9,6 +9,7 @@ import {
   StandaloneReviewResult,
 } from '@/types';
 import { extractJsonPayload, repairTruncatedJson } from '@/lib/json-recovery';
+import { DocumentKind } from '@/lib/document-kind';
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY || '',
@@ -96,13 +97,52 @@ function parseJsonResponse<T>(
   }
 }
 
+/**
+ * How to read the document, by kind. A quote states what the client *would*
+ * pay; an invoice states what they *are* billed; an agreement states what they
+ * are contracted to. Reading an invoice like a quote is how a one-off charge
+ * ends up annualized into a phantom recurring cost.
+ */
+function parseIntro(vendorName: string, kind: DocumentKind): string {
+  if (kind === 'invoice') {
+    return `You are analyzing an INVOICE or billing statement from "${vendorName}" for services ALREADY DELIVERED. This is the client's CURRENT spend, not a quote for new business. Extract what they are actually being billed into a structured JSON format.`;
+  }
+  if (kind === 'agreement') {
+    return `You are analyzing an EXECUTED AGREEMENT or order form with "${vendorName}" — the contract the client is on TODAY, not a new quote. Extract the contracted rates and terms into a structured JSON format.`;
+  }
+  return `You are analyzing an HRIS/HR Tech vendor proposal document from "${vendorName}". Extract all pricing and scope information into a structured JSON format.`;
+}
+
+function parseKindRules(kind: DocumentKind): string {
+  if (kind === 'invoice') {
+    return `
+RULES SPECIFIC TO AN INVOICE:
+- These are ACTUAL BILLED amounts. Record them as billed; do not treat them as list or contracted rates.
+- Record the service period the invoice covers (e.g. "Invoice covers March 2026") in notableTerms, and the billed employee or seat count as headcount if it is stated.
+- SEPARATE recurring charges from one-time ones. Setup fees, retroactive adjustments, late fees, one-off professional services and credits are NOT recurring: put them in implementationItems with isOneTime true, and note in rawText that they are historical charges rather than a forward cost.
+- NEVER annualize a one-time charge. Only genuinely recurring lines annualize: a monthly recurring charge is × 12, and a per-employee line billed monthly is PEPM.
+- If the invoice shows a credit or discount line, record it in discounts with the amount actually credited.
+- If the same service appears on several invoices, use the most recent full period and note any change between periods in notableTerms — a rate that moved between invoices matters.`;
+  }
+  if (kind === 'agreement') {
+    return `
+RULES SPECIFIC TO AN EXECUTED AGREEMENT:
+- These are CONTRACTED rates the client is on today, not a new offer.
+- Capture the contract term, the end or renewal date, auto-renewal and the notice period required to cancel, and any annual escalator or uplift clause, in notableTerms. These determine what staying with this vendor actually costs next year, so do not omit them.
+- Implementation and setup fees in an existing agreement have already been paid. Record them, but state in rawText that they are already incurred and not a future cost.
+- If the agreement states a headcount tier, seat minimum or PEPM floor, record it in notableTerms — it sets the floor on current spend.`;
+  }
+  return '';
+}
+
 export async function parseProposal(
   rawText: string,
   vendorName: string,
   documentId: string,
-  documentName: string
+  documentName: string,
+  documentKind: DocumentKind = 'proposal'
 ): Promise<ParsedProposal> {
-  const prompt = `You are analyzing an HRIS/HR Tech vendor proposal document from "${vendorName}". Extract all pricing and scope information into a structured JSON format.
+  const prompt = `${parseIntro(vendorName, documentKind)}
 
 CRITICAL RULES:
 - NEVER invent or assume data that is not explicitly stated in the document.
@@ -112,6 +152,7 @@ CRITICAL RULES:
 - Note whether fees are monthly, annual, per-employee-per-month (PEPM), per-employee-per-year (PEPY), or flat fee.
 - Pay close attention to what modules/services are included vs. what might be add-ons.
 - Extract ALL discounts as structured objects with amounts. Look for: volume discounts, first-year discounts, multi-year discounts, waived fees, promotional pricing, percentage discounts, flat dollar discounts.
+${parseKindRules(documentKind)}
 
 DOCUMENT TEXT:
 ---
@@ -183,7 +224,7 @@ Return ONLY valid JSON matching this exact schema (no markdown, no explanation):
 
   const { data, truncated } = parseJsonResponse<Omit<ParsedProposal, 'documentId' | 'documentName'>>(
     message,
-    `Parsing ${vendorName}`
+    `Parsing ${vendorName}${documentKind === 'proposal' ? '' : ` (${documentKind})`}`
   );
 
   const parsed: ParsedProposal = {
@@ -520,6 +561,108 @@ ${comparisonSchema(vendorNames, targetHeadcount)}`;
   );
 
   validateAndFixComparison(result, parsedProposals, targetHeadcount);
+  return result;
+}
+
+/**
+ * Normalize the incumbent column after generation.
+ *
+ * Done in code rather than trusted to the model, because the Year 1 delta is
+ * only honest if the incumbent carries no implementation cost: those fees were
+ * paid years ago and are not part of the forward decision.
+ */
+function normalizeIncumbentTable(result: AnalysisResult, incumbentIndex: number): void {
+  const table = result.comparisonTable;
+  table.incumbentIndex = incumbentIndex;
+  if (table.incumbentUpliftY2 === undefined) table.incumbentUpliftY2 = 0;
+  if (table.incumbentUpliftY3 === undefined) table.incumbentUpliftY3 = 0;
+
+  const implementation = table.sections?.find(
+    (s) => s.name === 'Implementation Fees (One-Time)'
+  );
+  if (!implementation) return;
+
+  for (const row of implementation.rows) {
+    const cell = row.values?.[incumbentIndex];
+    if (!cell) continue;
+    // A row the model explicitly flagged as a new forward cost is left alone.
+    if (row.label.toLowerCase().includes('re-implementation')) continue;
+
+    cell.amount = null;
+    cell.display = 'Already implemented';
+    cell.status = 'na';
+    cell.isConfirmed = true;
+    if (!cell.note) cell.note = 'Paid under the existing contract — not a forward cost';
+  }
+
+  // Drop any "vs. current" rows the model invented; the app computes those, and
+  // two sources of truth for the same row would diverge on the first edit.
+  const totals = table.sections?.find((s) => s.name === 'Totals');
+  if (totals) {
+    totals.rows = totals.rows.filter(
+      (r) => !r.id.startsWith('delta_') && !/vs\.?\s*current/i.test(r.label)
+    );
+  }
+}
+
+/**
+ * Compare what a client pays today against what they have been offered.
+ *
+ * The incumbent's figures come from invoices or their existing agreement, so
+ * the column means something different from the others: it is a run-rate, not
+ * an offer, and it carries no implementation cost. The per-year differences are
+ * computed by the recalculation engine rather than written here.
+ */
+export async function generateIncumbentComparison(
+  parsedProposals: ParsedProposal[],
+  incumbentVendor: string,
+  advisorContext?: string
+): Promise<AnalysisResult> {
+  const incumbentIndex = parsedProposals.findIndex((p) => p.vendorName === incumbentVendor);
+  if (incumbentIndex < 0) {
+    throw new Error(
+      `The incumbent "${incumbentVendor}" has no parsed documents, so there is nothing to compare against.`
+    );
+  }
+
+  const vendorNames = parsedProposals.map((p) => p.vendorName);
+  const challengers = vendorNames.filter((_, i) => i !== incumbentIndex);
+  const targetHeadcount = medianHeadcount(parsedProposals);
+
+  const prompt = `You are comparing an HRIS/HR Tech client's CURRENT vendor spend against the alternatives they are considering.
+
+The baseline vendor is "${incumbentVendor}" — the incumbent the client uses today. Its parsed data comes from invoices and/or their existing agreement, so it represents what they ALREADY PAY, not a new offer. The other vendor(s) — ${challengers.join(', ')} — are PROPOSALS for a future state.
+
+${comparisonRules(targetHeadcount)}
+
+RULES SPECIFIC TO A CURRENT-VS-PROPOSED COMPARISON:
+- The incumbent's recurring figures are the client's CURRENT annual run-rate. Annualize them exactly as you would a quote (monthly × 12, PEPM × headcount × 12) so the columns are comparable.
+- The incumbent has ALREADY IMPLEMENTED. For every row in "Implementation Fees (One-Time)", the incumbent's cell must have amount null and display "Already implemented". Do NOT put a dollar figure there even if an old agreement records what was once paid — it is sunk, and including it would understate the cost of switching.
+- The one exception: if the incumbent faces a genuinely NEW one-time cost to continue (a forced re-implementation, migration or version upgrade), add a row whose label begins with "Re-implementation" and explain it in the note.
+- Implementation fees for the CHALLENGERS are real forward costs and must be priced normally. Switching costs belong to them, not to the incumbent.
+- If the incumbent's agreement states an annual escalator or uplift, report the percentage in standardizationNotes AND in the incumbent's vendorNotes. Do NOT bake it into the Year 1 figure — the advisor applies it as a renewal assumption.
+- In vendorNotes for "${incumbentVendor}", state what the baseline is built from: which invoice period(s) or which contracted rates, plus anything that makes the run-rate uncertain — partial periods, one-off charges excluded, or a rate that changed between invoices.
+- Where the incumbent's invoices show a service the challengers did not price (or the reverse), keep the row and mark the missing side "To be confirmed" rather than dropping it. A service the client pays for today and no proposal covers is exactly what this comparison exists to surface.
+- Set "incumbentIndex" to ${incumbentIndex} in the comparisonTable.
+- Do NOT create any "Δ vs. current", "Difference", "Savings" or similar comparison rows. The application computes those from your totals; writing your own would conflict with them.
+
+PARSED DATA (vendor at index ${incumbentIndex}, "${incumbentVendor}", is the incumbent):
+${JSON.stringify(parsedProposals, null, 2)}
+${advisorContext ? `\n${advisorContext}\n\nIMPORTANT: Use the advisor's clarifications above to resolve ambiguities, fill in missing data, and adjust your analysis accordingly. The advisor has domain expertise — prioritize their input over assumptions.\n` : ''}
+${comparisonSchema(vendorNames, targetHeadcount)}
+
+Add "incumbentIndex": ${incumbentIndex} as a key inside "comparisonTable", alongside "vendors" and "normalizedHeadcount".`;
+
+  const result = await requestComparison<AnalysisResult>(
+    prompt,
+    'Building the current-vs-proposed comparison',
+    'The comparison was too long for the AI to finish. Shorten the answers on the ' +
+      'review step (upload long documents as supplemental files instead of pasting ' +
+      'their text) and finalize again.'
+  );
+
+  validateAndFixComparison(result, parsedProposals, targetHeadcount);
+  normalizeIncumbentTable(result, incumbentIndex);
   return result;
 }
 

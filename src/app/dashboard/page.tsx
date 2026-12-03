@@ -7,9 +7,7 @@ import Sidebar from '@/components/Sidebar';
 import { ProjectType } from '@/types';
 import { PROJECT_MODES } from '@/lib/project-mode';
 
-// vs_incumbent ships next; it needs the incumbent flag and delta rows that
-// aren't built yet, so it isn't offered here until then.
-const SELECTABLE_MODES: ProjectType[] = ['comparison', 'standalone'];
+const SELECTABLE_MODES: ProjectType[] = ['comparison', 'standalone', 'vs_incumbent'];
 import ProjectCard from '@/components/ProjectCard';
 
 interface Project {
