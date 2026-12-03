@@ -35,6 +35,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const nextSteps = analysis.nextSteps ? JSON.parse(analysis.nextSteps) : [];
   const citations = analysis.citations ? JSON.parse(analysis.citations) : [];
   const projectName = analysis.project.name;
+  // The deliverable is addressed to the client, so the header leads with their
+  // name and keeps the internal project name as supporting detail.
+  const clientName = analysis.project.clientName || projectName;
 
   // Standalone analyses carry a review layer; comparisons leave this null and
   // the exporters fall back to their original output.
@@ -57,7 +60,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         nextSteps,
         citations,
         projectName,
-        review
+        review,
+        clientName
       );
       return new NextResponse(new Uint8Array(buffer), {
         headers: {
@@ -66,14 +70,15 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         },
       });
     } else {
-      const buffer = generateExcelBuffer(
+      const buffer = await generateExcelBuffer(
         comparisonData,
         standardizationNotes,
         vendorNotes,
         nextSteps,
         citations,
         projectName,
-        review
+        review,
+        clientName
       );
       return new NextResponse(new Uint8Array(buffer), {
         headers: {

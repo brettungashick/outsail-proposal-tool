@@ -13,6 +13,7 @@
 import { describe, it, expect } from 'vitest';
 import { formatCurrency } from '@/lib/utils';
 import { recalculateTable } from '@/lib/recalculate';
+import ExcelJS from 'exceljs';
 import { generateExcelBuffer } from '@/lib/export-excel';
 import { ComparisonTable, VendorValue, CellStatus } from '@/types';
 
@@ -188,14 +189,35 @@ describe('Excel export formatting consistency', () => {
     };
   }
 
-  it('Excel export uses formatted currency, not raw numbers', () => {
+  it('Excel export writes money as real numbers with a currency format', async () => {
+    // The sheet is a working copy: figures must be numeric so they can be
+    // summed and charted, with the dollar sign coming from the cell format.
     const table = makeExportTable();
-    const buffer = generateExcelBuffer(table, [], {}, [], [], 'Test Project');
+    const buffer = await generateExcelBuffer(table, [], {}, [], [], 'Test Project');
 
-    // The buffer is an XLSX file. We can't easily parse it here,
-    // but we can verify the function doesn't throw and returns a buffer.
     expect(buffer).toBeInstanceOf(Buffer);
     expect(buffer.length).toBeGreaterThan(0);
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+    const ws = wb.getWorksheet('Cost Breakdown');
+    expect(ws).toBeDefined();
+
+    const money: { value: number; numFmt: string | undefined }[] = [];
+    ws!.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (typeof cell.value === 'number' && cell.numFmt) {
+          money.push({ value: cell.value, numFmt: cell.numFmt });
+        }
+      });
+    });
+
+    expect(money.length).toBeGreaterThan(0);
+    for (const cell of money) {
+      expect(cell.numFmt).toContain('$#,##0');
+      // Whole dollars only.
+      expect(Number.isInteger(cell.value)).toBe(true);
+    }
   });
 
   it('Excel export row data uses formatCurrency for amounts', () => {
@@ -455,7 +477,7 @@ describe('zero-contribution detection', () => {
 // ─── End-to-end data flow consistency ────────────────────────────────────────
 
 describe('end-to-end: edit → recalculate → export consistency', () => {
-  it('edited values flow through recalculation to export without data loss', () => {
+  it('edited values flow through recalculation to export without data loss', async () => {
     const table: ComparisonTable = {
       vendors: ['Acme Corp', 'Beta Inc'],
       normalizedHeadcount: 200,
@@ -536,7 +558,7 @@ describe('end-to-end: edit → recalculate → export consistency', () => {
     expect(findRow('total3yr').values[0].amount).toBe(83000);
 
     // Step 3: Export to Excel (should not throw)
-    const buffer = generateExcelBuffer(recalced, ['Note 1'], { 'Acme Corp': ['Good vendor'] }, ['Step 1'], [], 'Test');
+    const buffer = await generateExcelBuffer(recalced, ['Note 1'], { 'Acme Corp': ['Good vendor'] }, ['Step 1'], [], 'Test');
     expect(buffer).toBeInstanceOf(Buffer);
     expect(buffer.length).toBeGreaterThan(0);
   });

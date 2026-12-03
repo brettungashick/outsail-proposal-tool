@@ -1,15 +1,579 @@
 import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
-import { ComparisonTable, Citation, ReviewFinding, StandaloneReview } from '@/types';
+import autoTable, { CellHookData, RowInput, Styles } from 'jspdf-autotable';
+import { Citation, ComparisonTable, ReviewFinding, StandaloneReview, TableRow } from '@/types';
+import { BRAND, EXPORT_FOOTER, EXPORT_FOOTER_COMPARISON, Pill, impactPill, verdictPill } from '@/lib/brand';
+import { FontSetup, registerInter } from '@/lib/pdf-font';
+import {
+  OUTSAIL_LOGO_ASPECT,
+  OUTSAIL_LOGO_PNG_BASE64,
+} from '@/lib/export-assets/logo';
 
-// OutSail brand palette (see docs/design-system.md) — blue + neutral only.
-const HARBOR: [number, number, number] = [30, 58, 107]; // #1E3A6B
-const OSBLUE: [number, number, number] = [66, 119, 199]; // #4277C7
-const DEEP_NAVY: [number, number, number] = [15, 23, 42]; // #0F172A
-const SLATE: [number, number, number] = [51, 65, 85]; // #334155
-const COOL_GRAY: [number, number, number] = [100, 116, 139]; // #64748B
-const OFF_WHITE: [number, number, number] = [244, 247, 251]; // #F4F7FB
-const WHITE: [number, number, number] = [255, 255, 255];
+/**
+ * The client-facing PDF deliverable.
+ *
+ * Laid out as a consulting document rather than a dump of the table: a logo
+ * header, a strip of headline figures, then quiet tables with horizontal rules
+ * only. Nothing here reads or changes a number — every figure comes straight
+ * from the stored analysis.
+ */
+
+// Landscape A4 in millimetres.
+const PAGE_W = 297;
+const PAGE_H = 210;
+const MARGIN = 16;
+const CONTENT_W = PAGE_W - MARGIN * 2;
+
+/** Footer baseline, and the line content must never cross. */
+const FOOTER_Y = PAGE_H - 10;
+const CONTENT_BOTTOM = PAGE_H - 18;
+
+/** Where tables resume on a continuation page. */
+const PAGE_TOP = 18;
+
+interface Ctx {
+  doc: jsPDF;
+  font: FontSetup;
+  footerLabel: string;
+}
+
+function text(ctx: Ctx, value: string): string {
+  return ctx.font.sanitize(value);
+}
+
+function setColor(doc: jsPDF, which: 'text' | 'fill' | 'draw', rgb: [number, number, number]) {
+  if (which === 'text') doc.setTextColor(rgb[0], rgb[1], rgb[2]);
+  else if (which === 'fill') doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+  else doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
+}
+
+// ─── Header ──────────────────────────────────────────────────────────────────
+
+function drawHeader(ctx: Ctx, title: string, clientName: string): number {
+  const { doc } = ctx;
+
+  const logoW = 40;
+  const logoH = logoW / OUTSAIL_LOGO_ASPECT;
+  try {
+    doc.addImage(OUTSAIL_LOGO_PNG_BASE64, 'PNG', MARGIN, 12, logoW, logoH, undefined, 'FAST');
+  } catch (error) {
+    // A missing logo must not cost the client their document.
+    console.error('[pdf] logo could not be drawn:', error);
+  }
+
+  let y = 12 + logoH + 11;
+
+  ctx.font.set(doc, 'bold');
+  doc.setFontSize(23);
+  setColor(doc, 'text', BRAND.navy);
+  doc.text(text(ctx, title), MARGIN, y);
+
+  y += 7.5;
+  ctx.font.set(doc, 'semibold');
+  doc.setFontSize(12);
+  setColor(doc, 'text', BRAND.accent);
+  doc.text(text(ctx, clientName), MARGIN, y);
+
+  y += 5.5;
+  ctx.font.set(doc, 'regular');
+  doc.setFontSize(8);
+  setColor(doc, 'text', BRAND.muted);
+  doc.text(text(ctx, `Generated ${new Date().toLocaleDateString('en-US')}`), MARGIN, y);
+
+  y += 4;
+  setColor(doc, 'draw', BRAND.accent);
+  doc.setLineWidth(0.5);
+  doc.line(MARGIN, y, PAGE_W - MARGIN, y);
+
+  return y + 9;
+}
+
+// ─── Summary strip ───────────────────────────────────────────────────────────
+
+interface SummaryCard {
+  label: string;
+  value: string;
+}
+
+/**
+ * Headline figures, lifted verbatim from the Totals section. Rows that are not
+ * present simply do not get a card — nothing is derived or recomputed here.
+ */
+function summaryCards(table: ComparisonTable): SummaryCard[] {
+  const totals = table.sections?.find((s) => s.name === 'Totals');
+  const vendorIdx = 0;
+  const cards: SummaryCard[] = [];
+
+  const pick = (rowId: string, label: string) => {
+    const row = totals?.rows.find((r) => r.id === rowId);
+    const display = row?.values?.[vendorIdx]?.display;
+    if (display) cards.push({ label, value: display });
+  };
+
+  pick('year1', 'Year 1 Total');
+  pick('year2', 'Year 2 Total');
+  pick('total3yr', '3-Year Total');
+
+  if (table.normalizedHeadcount > 0) {
+    cards.push({
+      label: 'Headcount normalized to',
+      value: table.normalizedHeadcount.toLocaleString('en-US'),
+    });
+  }
+
+  return cards.slice(0, 4);
+}
+
+function drawSummaryStrip(ctx: Ctx, cards: SummaryCard[], y: number): number {
+  if (cards.length === 0) return y;
+  const { doc } = ctx;
+
+  const gap = 5;
+  const cardW = (CONTENT_W - gap * (cards.length - 1)) / cards.length;
+  const cardH = 21;
+
+  cards.forEach((card, i) => {
+    const x = MARGIN + i * (cardW + gap);
+    setColor(doc, 'fill', BRAND.tint);
+    doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5, 'F');
+
+    ctx.font.set(doc, 'semibold');
+    doc.setFontSize(6.8);
+    setColor(doc, 'text', BRAND.muted);
+    doc.text(text(ctx, card.label.toUpperCase()), x + 6, y + 7.5);
+
+    ctx.font.set(doc, 'bold');
+    doc.setFontSize(16);
+    setColor(doc, 'text', BRAND.navy);
+    doc.text(text(ctx, card.value), x + 6, y + 16.5);
+  });
+
+  return y + cardH + 11;
+}
+
+// ─── Section headings ────────────────────────────────────────────────────────
+
+/**
+ * A navy heading over a short accent rule. Breaks the page first when the
+ * heading would be stranded at the bottom with nothing under it.
+ */
+function sectionHeading(ctx: Ctx, title: string, y: number, spaceNeeded = 34): number {
+  const { doc } = ctx;
+
+  if (y + spaceNeeded > CONTENT_BOTTOM) {
+    doc.addPage();
+    y = PAGE_TOP;
+  }
+
+  setColor(doc, 'draw', BRAND.accent);
+  doc.setLineWidth(1.1);
+  doc.line(MARGIN, y, MARGIN + 13, y);
+
+  ctx.font.set(doc, 'bold');
+  doc.setFontSize(12.5);
+  setColor(doc, 'text', BRAND.navy);
+  doc.text(text(ctx, title), MARGIN, y + 7);
+
+  return y + 13;
+}
+
+/**
+ * When a table spills onto another page the reader otherwise meets a bare
+ * column header with no idea which section it belongs to.
+ */
+function drawContinued(ctx: Ctx, title: string, pageNumber: number) {
+  if (pageNumber <= 1) return;
+  const { doc } = ctx;
+  ctx.font.set(doc, 'semibold');
+  doc.setFontSize(8.5);
+  setColor(doc, 'text', BRAND.navy);
+  doc.text(text(ctx, `${title} (continued)`), MARGIN, PAGE_TOP - 4);
+}
+
+// ─── Pills ───────────────────────────────────────────────────────────────────
+
+function drawPill(ctx: Ctx, x: number, y: number, pill: Pill): number {
+  const { doc } = ctx;
+  ctx.font.set(doc, 'semibold');
+  doc.setFontSize(6.6);
+
+  const label = text(ctx, pill.label);
+  const padX = 2.6;
+  const w = doc.getTextWidth(label) + padX * 2;
+  const h = 4.6;
+
+  setColor(doc, 'fill', pill.bg);
+  doc.roundedRect(x, y, w, h, 2.3, 2.3, 'F');
+  setColor(doc, 'text', pill.text);
+  doc.text(label, x + padX, y + 3.2);
+  return w;
+}
+
+// ─── Table styling ───────────────────────────────────────────────────────────
+
+/**
+ * autoTable picks its own font and defaults to Helvetica, so the family has to
+ * be named in the styles or every cell silently falls back and the semibold
+ * weight resolves to nothing.
+ */
+function bodyFont(ctx: Ctx): string {
+  return ctx.font.embedded ? 'Inter' : 'helvetica';
+}
+
+/**
+ * jsPDF accepts the registered 'semibold' style at runtime, but autoTable's
+ * FontStyle union only knows the four standard names, so it needs a cast.
+ */
+function emphasis(ctx: Ctx): NonNullable<Styles['fontStyle']> {
+  return (ctx.font.embedded ? 'semibold' : 'bold') as NonNullable<Styles['fontStyle']>;
+}
+
+function baseStyles(ctx: Ctx): Partial<Styles> {
+  return {
+    font: bodyFont(ctx),
+    fontSize: 8,
+    cellPadding: { top: 2.6, right: 3, bottom: 2.6, left: 3 },
+    lineWidth: 0,
+    valign: 'top',
+  };
+}
+
+function headStyles(ctx: Ctx): Partial<Styles> {
+  return {
+    font: bodyFont(ctx),
+    fillColor: BRAND.white,
+    textColor: BRAND.muted,
+    fontSize: 6.8,
+    fontStyle: emphasis(ctx),
+    cellPadding: { top: 1, right: 3, bottom: 3, left: 3 },
+    lineWidth: 0,
+  };
+}
+
+/** One thin rule under each body row, instead of a boxed grid. */
+function drawRowDivider(ctx: Ctx, data: CellHookData) {
+  if (data.section !== 'body') return;
+  const { doc } = ctx;
+  setColor(doc, 'draw', BRAND.border);
+  doc.setLineWidth(0.15);
+  const y = data.cell.y + data.cell.height;
+  doc.line(data.cell.x, y, data.cell.x + data.cell.width, y);
+}
+
+/** A rule under the column headers, slightly stronger than the row rules. */
+function drawHeadDivider(ctx: Ctx, data: CellHookData) {
+  if (data.section !== 'head') return;
+  const { doc } = ctx;
+  setColor(doc, 'draw', BRAND.border);
+  doc.setLineWidth(0.4);
+  const y = data.cell.y + data.cell.height;
+  doc.line(data.cell.x, y, data.cell.x + data.cell.width, y);
+}
+
+function lastY(doc: jsPDF): number {
+  return (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+}
+
+// ─── Cost table ──────────────────────────────────────────────────────────────
+
+type RowKind = 'data' | 'pepm' | 'subtotal' | 'grand';
+
+function rowKind(row: TableRow, sectionName: string): RowKind {
+  if (sectionName === 'Totals' && row.id === 'total3yr') return 'grand';
+  if (row.isSubtotal || row.isSectionSubtotal) return 'subtotal';
+  if (row.isPepm) return 'pepm';
+  return 'data';
+}
+
+function drawCostSections(ctx: Ctx, table: ComparisonTable, startY: number): number {
+  const { doc } = ctx;
+  let y = startY;
+
+  for (const section of table.sections) {
+    const kinds = section.rows.map((r) => rowKind(r, section.name));
+
+    const body: RowInput[] = section.rows.map((row) => [
+      // The stored label carries a "↳" that no sane PDF font has; the row is
+      // indented instead, which is what it was trying to convey.
+      text(ctx, row.label.replace(/^\s*↳\s*/, '')),
+      ...row.values.map((v) => text(ctx, v?.display ?? '')),
+    ]);
+
+    y = sectionHeading(ctx, section.name, y);
+
+    autoTable(doc, {
+      startY: y,
+      head: [['CATEGORY', ...table.vendors.map((v) => v.toUpperCase())]],
+      body,
+      theme: 'plain',
+      styles: { ...baseStyles(ctx), textColor: BRAND.body },
+      headStyles: headStyles(ctx),
+      columnStyles: {
+        0: { cellWidth: 95 },
+        ...Object.fromEntries(
+          table.vendors.map((_, i) => [i + 1, { halign: 'right' as const }])
+        ),
+      },
+      margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP + 4, bottom: PAGE_H - CONTENT_BOTTOM },
+      // Never strand the column headers at the foot of a page.
+      rowPageBreak: 'avoid',
+      didDrawPage: (data) => drawContinued(ctx, section.name, data.pageNumber),
+      didParseCell: (data) => {
+        // headStyles wins over columnStyles for head cells, so the money
+        // columns need their alignment restored here or the labels sit left
+        // of the figures beneath them.
+        if (data.section === 'head' && data.column.index > 0) {
+          data.cell.styles.halign = 'right';
+          return;
+        }
+        if (data.section !== 'body') return;
+        const kind = kinds[data.row.index];
+
+        if (kind === 'grand') {
+          data.cell.styles.fillColor = BRAND.navy;
+          data.cell.styles.textColor = BRAND.white;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (kind === 'subtotal') {
+          data.cell.styles.fillColor = BRAND.tint;
+          data.cell.styles.textColor = BRAND.navy;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (kind === 'pepm') {
+          data.cell.styles.textColor = BRAND.muted;
+          data.cell.styles.fontSize = 7.2;
+          if (data.column.index === 0) {
+            data.cell.styles.cellPadding = { top: 1.8, right: 3, bottom: 1.8, left: 9 };
+          }
+        }
+      },
+      didDrawCell: (data) => {
+        // Tinted and navy rows carry their own edge; a rule would muddy them.
+        if (data.section === 'body' && kinds[data.row.index] === 'data') {
+          drawRowDivider(ctx, data);
+        }
+        drawHeadDivider(ctx, data);
+      },
+    });
+
+    y = lastY(doc) + 10;
+  }
+
+  return y;
+}
+
+// ─── Review tables ───────────────────────────────────────────────────────────
+
+function drawFindings(ctx: Ctx, title: string, findings: ReviewFinding[], startY: number): number {
+  if (findings.length === 0) return startY;
+  const { doc } = ctx;
+
+  const y = sectionHeading(ctx, title, startY);
+
+  const body: RowInput[] = findings.map((f) => [
+    '', // pill drawn in didDrawCell
+    text(ctx, f.title || ''),
+    text(ctx, f.detail || ''),
+    typeof f.estimatedValue === 'number' && f.estimatedValue !== 0
+      ? `$${Math.round(Math.abs(f.estimatedValue)).toLocaleString('en-US')}`
+      : '—',
+  ]);
+
+  autoTable(doc, {
+    startY: y,
+    head: [['IMPACT', 'FINDING', 'DETAIL', 'EST. ANNUAL VALUE']],
+    body,
+    theme: 'plain',
+    styles: { ...baseStyles(ctx), textColor: BRAND.body },
+    headStyles: headStyles(ctx),
+    columnStyles: {
+      0: { cellWidth: 20 },
+      1: { cellWidth: 58, textColor: BRAND.navy, fontStyle: emphasis(ctx) },
+      2: { cellWidth: 158 },
+      3: { cellWidth: 29, halign: 'right' },
+    },
+    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP + 4, bottom: PAGE_H - CONTENT_BOTTOM },
+    rowPageBreak: 'avoid',
+    didDrawPage: (data) => drawContinued(ctx, title, data.pageNumber),
+    didParseCell: (data) => {
+      if (data.section === 'head' && data.column.index === 3) {
+        data.cell.styles.halign = 'right';
+      }
+    },
+    didDrawCell: (data) => {
+      drawHeadDivider(ctx, data);
+      if (data.section !== 'body') return;
+      drawRowDivider(ctx, data);
+      if (data.column.index === 0) {
+        drawPill(ctx, data.cell.x + 3, data.cell.y + 2.4, impactPill(findings[data.row.index].severity));
+      }
+    },
+  });
+
+  return lastY(doc) + 9;
+}
+
+function drawBenchmarks(ctx: Ctx, review: StandaloneReview, startY: number): number {
+  if (review.benchmarks.length === 0) return startY;
+  const { doc } = ctx;
+
+  const y = sectionHeading(ctx, 'Benchmark Context', startY);
+
+  const body: RowInput[] = review.benchmarks.map((b) => [
+    text(ctx, b.metric || ''),
+    text(ctx, b.thisQuote || '—'),
+    text(ctx, b.benchmark || 'No data'),
+    text(ctx, b.detail || ''),
+  ]);
+
+  autoTable(doc, {
+    startY: y,
+    head: [['METRIC', 'THIS QUOTE', 'COMPARABLE DEALS', 'READ']],
+    body,
+    theme: 'plain',
+    styles: { ...baseStyles(ctx), textColor: BRAND.body },
+    headStyles: headStyles(ctx),
+    columnStyles: {
+      0: { cellWidth: 42, textColor: BRAND.navy, fontStyle: emphasis(ctx) },
+      1: { cellWidth: 46 },
+      2: { cellWidth: 58 },
+      // Room above the text for the verdict pill.
+      3: { cellWidth: 119, cellPadding: { top: 8.4, right: 3, bottom: 2.6, left: 3 } },
+    },
+    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP, bottom: PAGE_H - CONTENT_BOTTOM },
+    rowPageBreak: 'avoid',
+    didDrawCell: (data) => {
+      drawHeadDivider(ctx, data);
+      if (data.section !== 'body') return;
+      drawRowDivider(ctx, data);
+      if (data.column.index === 3) {
+        drawPill(ctx, data.cell.x + 3, data.cell.y + 2.4, verdictPill(review.benchmarks[data.row.index].verdict));
+      }
+    },
+  });
+
+  return lastY(doc) + 9;
+}
+
+// ─── Note lists ──────────────────────────────────────────────────────────────
+
+/**
+ * Bulleted prose, rendered through autoTable so that pagination is handled per
+ * item. The previous version drew these by hand and only checked the cursor
+ * before a block, which is how a Next Steps bullet ended up printed over the
+ * page footer.
+ */
+function drawNotes(ctx: Ctx, title: string, notes: string[], startY: number): number {
+  if (notes.length === 0) return startY;
+  const { doc } = ctx;
+
+  const y = sectionHeading(ctx, title, startY, 30);
+
+  autoTable(doc, {
+    startY: y,
+    body: notes.map((note) => ['•', text(ctx, note)]),
+    theme: 'plain',
+    styles: { ...baseStyles(ctx), textColor: BRAND.body, fontSize: 8 },
+    columnStyles: {
+      0: { cellWidth: 5, textColor: BRAND.accent },
+      1: { cellWidth: CONTENT_W - 5 },
+    },
+    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP, bottom: PAGE_H - CONTENT_BOTTOM },
+    rowPageBreak: 'auto',
+  });
+
+  return lastY(doc) + 9;
+}
+
+function drawVendorNotes(ctx: Ctx, vendorNotes: Record<string, string[]>, startY: number): number {
+  const entries = Object.entries(vendorNotes).filter(([, notes]) => notes.length > 0);
+  if (entries.length === 0) return startY;
+  const { doc } = ctx;
+
+  let y = sectionHeading(ctx, 'Vendor Notes', startY, 30);
+
+  for (const [vendor, notes] of entries) {
+    if (y + 16 > CONTENT_BOTTOM) {
+      doc.addPage();
+      y = PAGE_TOP;
+    }
+    ctx.font.set(doc, 'semibold');
+    doc.setFontSize(9);
+    setColor(doc, 'text', BRAND.navy);
+    doc.text(text(ctx, vendor), MARGIN, y + 3);
+    y += 6;
+
+    autoTable(doc, {
+      startY: y,
+      body: notes.map((note) => ['•', text(ctx, note)]),
+      theme: 'plain',
+      styles: { ...baseStyles(ctx), textColor: BRAND.body, fontSize: 8 },
+      columnStyles: {
+        0: { cellWidth: 5, textColor: BRAND.accent },
+        1: { cellWidth: CONTENT_W - 10 },
+      },
+      margin: { left: MARGIN + 5, right: MARGIN, top: PAGE_TOP, bottom: PAGE_H - CONTENT_BOTTOM },
+      rowPageBreak: 'auto',
+    });
+
+    y = lastY(doc) + 7;
+  }
+
+  return y + 2;
+}
+
+function drawCitations(ctx: Ctx, citations: Citation[], startY: number): number {
+  if (citations.length === 0) return startY;
+  const { doc } = ctx;
+
+  const y = sectionHeading(ctx, 'Source Citations', startY, 30);
+
+  autoTable(doc, {
+    startY: y,
+    head: [['VENDOR', 'DOCUMENT', 'EXCERPT']],
+    body: citations.map((c) => [
+      text(ctx, c.vendorName || ''),
+      text(ctx, c.documentName || ''),
+      text(ctx, c.excerpt || ''),
+    ]),
+    theme: 'plain',
+    styles: { ...baseStyles(ctx), textColor: BRAND.body },
+    headStyles: headStyles(ctx),
+    columnStyles: {
+      0: { cellWidth: 32, textColor: BRAND.navy, fontStyle: emphasis(ctx) },
+      1: { cellWidth: 55 },
+      2: { cellWidth: CONTENT_W - 87 },
+    },
+    margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP, bottom: PAGE_H - CONTENT_BOTTOM },
+    rowPageBreak: 'auto',
+    didDrawCell: (data) => {
+      drawHeadDivider(ctx, data);
+      if (data.section === 'body') drawRowDivider(ctx, data);
+    },
+  });
+
+  return lastY(doc) + 9;
+}
+
+// ─── Footer ──────────────────────────────────────────────────────────────────
+
+function drawFooters(ctx: Ctx) {
+  const { doc } = ctx;
+  const pageCount = (doc as unknown as { internal: { getNumberOfPages: () => number } })
+    .internal.getNumberOfPages();
+
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    setColor(doc, 'draw', BRAND.border);
+    doc.setLineWidth(0.15);
+    doc.line(MARGIN, FOOTER_Y - 4.5, PAGE_W - MARGIN, FOOTER_Y - 4.5);
+
+    ctx.font.set(doc, 'regular');
+    doc.setFontSize(7);
+    setColor(doc, 'text', BRAND.muted);
+    doc.text(text(ctx, ctx.footerLabel), PAGE_W / 2, FOOTER_Y, { align: 'center' });
+    doc.text(text(ctx, `Page ${i} of ${pageCount}`), PAGE_W - MARGIN, FOOTER_Y, { align: 'right' });
+  }
+}
+
+// ─── Entry point ─────────────────────────────────────────────────────────────
 
 export function generatePdfBuffer(
   comparisonData: ComparisonTable,
@@ -18,216 +582,43 @@ export function generatePdfBuffer(
   nextSteps: string[],
   citations: Citation[],
   projectName: string,
-  /** Present only for standalone analyses, which get an extra review section. */
-  review: StandaloneReview | null = null
+  /** Present only for standalone analyses, which get the review section. */
+  review: StandaloneReview | null = null,
+  /** Shown as the subtitle; falls back to the project name. */
+  clientName?: string
 ): Buffer {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const font = registerInter(doc);
+  const isReview = !!review;
 
-  // Header — two-tone OutSail wordmark (Deep Harbor "Out" + OutSail Blue "Sail")
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
-  doc.setTextColor(...HARBOR);
-  doc.text('Out', 14, 15);
-  const outWidth = doc.getTextWidth('Out');
-  doc.setTextColor(...OSBLUE);
-  doc.text('Sail', 14 + outWidth, 15);
+  const ctx: Ctx = {
+    doc,
+    font,
+    footerLabel: isReview ? EXPORT_FOOTER : EXPORT_FOOTER_COMPARISON,
+  };
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(14);
-  doc.setTextColor(...DEEP_NAVY);
-  doc.text(`${review ? 'Proposal Review' : 'Proposal Comparison'} — ${projectName}`, 14, 24);
-  doc.setFontSize(8);
-  doc.setTextColor(...COOL_GRAY);
-  doc.text(`Generated ${new Date().toLocaleDateString()}`, 14, 30);
+  let y = drawHeader(
+    ctx,
+    isReview ? 'Proposal Review' : 'Proposal Comparison',
+    clientName || projectName
+  );
 
-  let yPos = 36;
+  y = drawSummaryStrip(ctx, summaryCards(comparisonData), y);
+  y = drawCostSections(ctx, comparisonData, y);
 
-  for (const section of comparisonData.sections) {
-    // Stay in the brand's single blue family: Deep Harbor banners, OutSail Blue
-    // for Totals to set it apart. No greens/teals/purples/ambers.
-    const bgColor: [number, number, number] = section.name === 'Totals' ? OSBLUE : HARBOR;
-
-    const headers = ['Category', ...comparisonData.vendors];
-    const body = section.rows.map((row) => [
-      row.label,
-      ...row.values.map((v) => v.display),
-    ]);
-
-    autoTable(doc, {
-      startY: yPos,
-      head: [[{ content: section.name, colSpan: headers.length, styles: { fillColor: bgColor, textColor: WHITE, fontStyle: 'bold', fontSize: 9 } }], headers],
-      body,
-      theme: 'grid',
-      styles: { fontSize: 7, cellPadding: 2, textColor: SLATE },
-      headStyles: { fillColor: OFF_WHITE, textColor: HARBOR, fontStyle: 'bold', fontSize: 7 },
-      columnStyles: { 0: { cellWidth: 55 } },
-      margin: { left: 14, right: 14 },
-    });
-
-    yPos = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
-
-    if (yPos > 180) {
-      doc.addPage();
-      yPos = 14;
-    }
-  }
-
-  // Review pages — a standalone analysis leads with these findings, so they go
-  // ahead of the notes.
   if (review) {
-    doc.addPage();
-    yPos = 14;
-
-    const findingBlocks: [string, ReviewFinding[]][] = [
-      ['Cost Nuances & Fine Print', review.costNuances],
-      ['Missing from This Quote', review.missingItems],
-      ['Negotiation Levers', review.negotiationLevers],
-    ];
-
-    for (const [heading, findings] of findingBlocks) {
-      if (findings.length === 0) continue;
-
-      autoTable(doc, {
-        startY: yPos,
-        head: [
-          [
-            {
-              content: heading,
-              colSpan: 4,
-              styles: { fillColor: HARBOR, textColor: WHITE, fontStyle: 'bold', fontSize: 9 },
-            },
-          ],
-          ['Impact', 'Finding', 'Detail', 'Est. annual value'],
-        ],
-        body: findings.map((f) => [
-          (f.severity || 'low').toUpperCase(),
-          f.title || '',
-          f.detail || '',
-          typeof f.estimatedValue === 'number' && f.estimatedValue !== 0
-            ? `$${Math.round(Math.abs(f.estimatedValue)).toLocaleString('en-US')}`
-            : '—',
-        ]),
-        theme: 'grid',
-        styles: { fontSize: 7, cellPadding: 2, textColor: SLATE, valign: 'top' },
-        headStyles: { fillColor: OFF_WHITE, textColor: HARBOR, fontStyle: 'bold', fontSize: 7 },
-        columnStyles: {
-          0: { cellWidth: 18 },
-          1: { cellWidth: 60 },
-          2: { cellWidth: 160 },
-          3: { cellWidth: 25 },
-        },
-        margin: { left: 14, right: 14 },
-      });
-
-      yPos = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
-      if (yPos > 170) {
-        doc.addPage();
-        yPos = 14;
-      }
-    }
-
-    if (review.benchmarks.length > 0) {
-      autoTable(doc, {
-        startY: yPos,
-        head: [
-          [
-            {
-              content: 'Benchmark Context',
-              colSpan: 4,
-              styles: { fillColor: OSBLUE, textColor: WHITE, fontStyle: 'bold', fontSize: 9 },
-            },
-          ],
-          ['Metric', 'This quote', 'Comparable deals', 'Read'],
-        ],
-        body: review.benchmarks.map((b) => [
-          b.metric || '',
-          b.thisQuote || '—',
-          b.benchmark || 'No data',
-          `${(b.verdict || 'no_data').split('_').join(' ')} — ${b.detail || ''}`,
-        ]),
-        theme: 'grid',
-        styles: { fontSize: 7, cellPadding: 2, textColor: SLATE, valign: 'top' },
-        headStyles: { fillColor: OFF_WHITE, textColor: HARBOR, fontStyle: 'bold', fontSize: 7 },
-        columnStyles: { 0: { cellWidth: 45 }, 1: { cellWidth: 30 }, 2: { cellWidth: 60 } },
-        margin: { left: 14, right: 14 },
-      });
-      yPos = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
-    }
+    y = drawFindings(ctx, 'Cost Nuances & Fine Print', review.costNuances, y);
+    y = drawFindings(ctx, 'Missing from This Quote', review.missingItems, y);
+    y = drawFindings(ctx, 'Negotiation Levers', review.negotiationLevers, y);
+    y = drawBenchmarks(ctx, review, y);
   }
 
-  // Notes page
-  doc.addPage();
-  yPos = 14;
+  y = drawNotes(ctx, 'Standardization Notes', standardizationNotes, y);
+  y = drawVendorNotes(ctx, vendorNotes, y);
+  y = drawNotes(ctx, 'Next Steps', nextSteps, y);
+  drawCitations(ctx, citations, y);
 
-  doc.setFontSize(12);
-  doc.setTextColor(...DEEP_NAVY);
-  doc.text('Standardization Notes', 14, yPos);
-  yPos += 6;
-  doc.setFontSize(8);
-  doc.setTextColor(...SLATE);
-  for (const note of standardizationNotes) {
-    const lines = doc.splitTextToSize(`• ${note}`, 260);
-    doc.text(lines, 14, yPos);
-    yPos += lines.length * 4 + 2;
-    if (yPos > 190) {
-      doc.addPage();
-      yPos = 14;
-    }
-  }
+  drawFooters(ctx);
 
-  yPos += 6;
-  doc.setFontSize(12);
-  doc.setTextColor(...DEEP_NAVY);
-  doc.text('Vendor Notes', 14, yPos);
-  yPos += 6;
-  doc.setFontSize(8);
-  doc.setTextColor(...SLATE);
-  for (const [vendor, notes] of Object.entries(vendorNotes)) {
-    doc.setFontSize(9);
-    doc.setTextColor(...DEEP_NAVY);
-    doc.text(vendor, 14, yPos);
-    yPos += 4;
-    doc.setFontSize(8);
-    doc.setTextColor(...SLATE);
-    for (const note of notes) {
-      const lines = doc.splitTextToSize(`• ${note}`, 260);
-      doc.text(lines, 18, yPos);
-      yPos += lines.length * 4 + 2;
-      if (yPos > 190) {
-        doc.addPage();
-        yPos = 14;
-      }
-    }
-    yPos += 2;
-  }
-
-  yPos += 6;
-  doc.setFontSize(12);
-  doc.setTextColor(...DEEP_NAVY);
-  doc.text('Next Steps', 14, yPos);
-  yPos += 6;
-  doc.setFontSize(8);
-  doc.setTextColor(...SLATE);
-  for (const step of nextSteps) {
-    const lines = doc.splitTextToSize(`• ${step}`, 260);
-    doc.text(lines, 14, yPos);
-    yPos += lines.length * 4 + 2;
-    if (yPos > 190) {
-      doc.addPage();
-      yPos = 14;
-    }
-  }
-
-  // Footer on each page
-  const pageCount = (doc as unknown as { internal: { getNumberOfPages: () => number } }).internal.getNumberOfPages();
-  for (let i = 1; i <= pageCount; i++) {
-    doc.setPage(i);
-    doc.setFontSize(7);
-    doc.setTextColor(...COOL_GRAY);
-    doc.text('Generated by OutSail | Confidential', 14, 200);
-    doc.text(`Page ${i} of ${pageCount}`, 270, 200);
-  }
-
-  const arrayBuf = doc.output('arraybuffer');
-  return Buffer.from(arrayBuf);
+  return Buffer.from(doc.output('arraybuffer'));
 }
