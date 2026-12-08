@@ -51,6 +51,19 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   }
   const docLabel = review ? 'Review' : 'Comparison';
 
+  // Vendor brand colours identify the columns in the PDF. A vendor with no
+  // colour set falls back to a palette inside the exporter.
+  let vendorColors: Record<string, string> = {};
+  try {
+    const vendors = await prisma.vendor.findMany({ select: { name: true, accentColor: true } });
+    vendorColors = Object.fromEntries(
+      vendors.filter((v) => v.accentColor).map((v) => [v.name, v.accentColor as string])
+    );
+  } catch (error) {
+    // Colour is decoration; never fail an export over it.
+    console.error('[export] could not load vendor colours:', error);
+  }
+
   try {
     if (format === 'pdf') {
       const buffer = generatePdfBuffer(
@@ -61,7 +74,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         citations,
         projectName,
         review,
-        clientName
+        clientName,
+        vendorColors
       );
       return new NextResponse(new Uint8Array(buffer), {
         headers: {

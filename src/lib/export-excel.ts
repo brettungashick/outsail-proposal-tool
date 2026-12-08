@@ -380,7 +380,7 @@ function writeBenchmarks(wb: ExcelJS.Workbook, review: StandaloneReview) {
   ws.properties.tabColor = { argb: BRAND_ARGB.accent };
   ws.columns = [{ width: 28 }, { width: 34 }, { width: 42 }, { width: 18 }, { width: 86 }];
 
-  headerRow(ws, ['Metric', 'This quote', 'Comparable deals', 'Verdict', 'Detail'], 1);
+  headerRow(ws, ['Metric', 'This quote', 'Peer benchmark', 'Verdict', 'Detail'], 1);
 
   let r = 2;
   for (const b of review.benchmarks) {

@@ -11,7 +11,7 @@ import { AnalysisResult, ParsedProposal } from '@/types';
 import { validateBody, analysisFinalizeSchema } from '@/lib/schemas';
 import { formatAdvisorAnswers } from '@/lib/advisor-context';
 import { normalizeProjectType } from '@/lib/project-mode';
-import { formatBenchmarkContext, loadBenchmarkContext } from '@/lib/benchmark-context';
+import { loadBenchmarkContext } from '@/lib/benchmark-context';
 
 // Generating the comparison is a single large Claude call — give it headroom so
 // the function isn't killed mid-flight, which would leave the analysis stuck.
@@ -115,7 +115,7 @@ export async function POST(
 
       const standalone = await generateStandaloneReview(parsedProposals[0], {
         advisorContext,
-        benchmarkContext: formatBenchmarkContext(benchmarks),
+        benchmarks,
       });
       analysisResult = standalone;
       reviewData = JSON.stringify(standalone.review);

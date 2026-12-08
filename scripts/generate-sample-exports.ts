@@ -20,6 +20,25 @@ import {
   UCP_SEGUIN_TABLE,
   UCP_SEGUIN_VENDOR_NOTES,
 } from './fixtures/ucp-seguin';
+import {
+  COMPARISON_CITATIONS,
+  COMPARISON_CLIENT_NAME,
+  COMPARISON_NEXT_STEPS,
+  COMPARISON_PROJECT_NAME,
+  COMPARISON_STANDARDIZATION_NOTES,
+  COMPARISON_TABLE,
+  COMPARISON_VENDOR_COLORS,
+  COMPARISON_VENDOR_NOTES,
+} from './fixtures/comparison';
+import {
+  INCUMBENT_CLIENT_NAME,
+  INCUMBENT_NEXT_STEPS,
+  INCUMBENT_PROJECT_NAME,
+  INCUMBENT_STANDARDIZATION_NOTES,
+  INCUMBENT_TABLE,
+  INCUMBENT_VENDOR_COLORS,
+  INCUMBENT_VENDOR_NOTES,
+} from './fixtures/vs-incumbent';
 
 const outDir = process.argv[2];
 const label = process.argv[3] || 'export';
@@ -54,20 +73,30 @@ const args = [
   UCP_SEGUIN_CLIENT_NAME,
 ] as const;
 
-/**
- * The same analysis with the review stripped off, which is what a multi-vendor
- * comparison looks like to the exporter. Lets the comparison-mode layout be
- * checked without a second fixture.
- */
+/** A real three-vendor comparison, which the single-quote fixture cannot test. */
 const comparisonArgs = [
-  UCP_SEGUIN_TABLE,
-  UCP_SEGUIN_STANDARDIZATION_NOTES,
-  UCP_SEGUIN_VENDOR_NOTES,
-  UCP_SEGUIN_NEXT_STEPS,
-  UCP_SEGUIN_CITATIONS,
-  UCP_SEGUIN_PROJECT_NAME,
+  COMPARISON_TABLE,
+  COMPARISON_STANDARDIZATION_NOTES,
+  COMPARISON_VENDOR_NOTES,
+  COMPARISON_NEXT_STEPS,
+  COMPARISON_CITATIONS,
+  COMPARISON_PROJECT_NAME,
   null,
-  UCP_SEGUIN_CLIENT_NAME,
+  COMPARISON_CLIENT_NAME,
+  COMPARISON_VENDOR_COLORS,
+] as const;
+
+/** Today's spend against a proposal, where the delta rows are the document. */
+const incumbentArgs = [
+  INCUMBENT_TABLE,
+  INCUMBENT_STANDARDIZATION_NOTES,
+  INCUMBENT_VENDOR_NOTES,
+  INCUMBENT_NEXT_STEPS,
+  [],
+  INCUMBENT_PROJECT_NAME,
+  null,
+  INCUMBENT_CLIENT_NAME,
+  INCUMBENT_VENDOR_COLORS,
 ] as const;
 
 async function main() {
@@ -80,6 +109,10 @@ async function main() {
   const comparisonPdf = (generatePdfBuffer as (...a: unknown[]) => Buffer)(...comparisonArgs);
   fs.writeFileSync(path.join(outDir, `${label}-comparison.pdf`), comparisonPdf);
   console.log(`${label}-comparison.pdf  ${(comparisonPdf.length / 1024).toFixed(1)} KB`);
+
+  const incumbentPdf = (generatePdfBuffer as (...a: unknown[]) => Buffer)(...incumbentArgs);
+  fs.writeFileSync(path.join(outDir, `${label}-incumbent.pdf`), incumbentPdf);
+  console.log(`${label}-incumbent.pdf  ${(incumbentPdf.length / 1024).toFixed(1)} KB`);
 
   const xlsxResult = (generateExcelBuffer as (...a: unknown[]) => Buffer | Promise<Buffer>)(...args);
   const xlsx = await Promise.resolve(xlsxResult);

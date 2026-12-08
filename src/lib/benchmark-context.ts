@@ -2,12 +2,22 @@ import { ComparisonTable } from '@/types';
 import { prisma } from '@/lib/prisma';
 
 /**
- * Pulls market context out of completed analyses so a single quote can be
- * measured against something. Without a second vendor on the table, the
- * advisor's own back catalogue is the only honest reference point available.
+ * Market context for a single quote, built from the firm's own completed deals.
  *
- * The extraction functions here are pure and take a ComparisonTable, so they
- * can be tested without a database.
+ * Two things make a benchmark here trustworthy, and the first version of this
+ * had neither:
+ *
+ * 1. Every metric is normalized by headcount. A 3,000-employee implementation
+ *    costs more than a 200-employee one for reasons that have nothing to do
+ *    with whether the price is good, so raw totals compare nothing.
+ * 2. Peers are chosen, then trimmed. Quotes for the same vendor are the
+ *    sharpest comparison; failing that, deals of a similar size. Either way
+ *    the tails are cut, because a peer set spanning $0.99 to $319 PEPM is not
+ *    a market range, it is a pile of mismatched scopes.
+ *
+ * The extraction functions are pure and take a ComparisonTable, so they can be
+ * tested without a database — and the same extractor runs over the quote under
+ * review, which guarantees both sides of a comparison are measured alike.
  */
 
 const SOFTWARE_SECTION = 'Software Fees (Recurring)';
@@ -82,20 +92,93 @@ export function extractDealMetrics(table: ComparisonTable): DealMetrics[] {
   });
 }
 
-/** How far from the subject's headcount a peer deal still counts as comparable. */
+// ─── Size-normalized metrics ─────────────────────────────────────────────────
+
+export type MetricKey =
+  | 'software_pepm'
+  | 'implementation_per_employee'
+  | 'year1_pepm'
+  | 'three_year_pepm';
+
+export interface MetricDef {
+  key: MetricKey;
+  label: string;
+  unit: 'pepm' | 'per_employee';
+  /** Size-normalized value, or null when the inputs are missing. */
+  of: (m: DealMetrics) => number | null;
+}
+
+function perEmployee(total: number | null, headcount: number | null): number | null {
+  if (total === null || !headcount || total <= 0) return null;
+  return Math.round((total / headcount) * 100) / 100;
+}
+
+function perEmployeeMonth(
+  annualish: number | null,
+  headcount: number | null,
+  months: number
+): number | null {
+  if (annualish === null || !headcount || annualish <= 0) return null;
+  return Math.round((annualish / headcount / months) * 100) / 100;
+}
+
+/**
+ * Every metric is per-employee, so a 200-person deal and a 2,000-person deal
+ * sit on the same axis. Year 1 and the three-year figure are expressed as
+ * all-in PEPM so they read on the same scale as the software rate.
+ */
+export const METRICS: MetricDef[] = [
+  {
+    key: 'software_pepm',
+    label: 'Software PEPM',
+    unit: 'pepm',
+    of: (m) => (typeof m.effectivePepm === 'number' && m.effectivePepm > 0 ? m.effectivePepm : null),
+  },
+  {
+    key: 'implementation_per_employee',
+    label: 'Implementation per employee',
+    unit: 'per_employee',
+    of: (m) => perEmployee(m.implementationTotal, m.headcount),
+  },
+  {
+    key: 'year1_pepm',
+    label: 'Year 1 all-in PEPM',
+    unit: 'pepm',
+    of: (m) => perEmployeeMonth(m.year1Total, m.headcount, 12),
+  },
+  {
+    key: 'three_year_pepm',
+    label: '3-year all-in PEPM',
+    unit: 'pepm',
+    of: (m) => perEmployeeMonth(m.threeYearTotal, m.headcount, 36),
+  },
+];
+
+// ─── Peer selection ──────────────────────────────────────────────────────────
+
+/** How far from the subject's headcount a different vendor still counts. */
 const HEADCOUNT_BAND = 0.4;
+/** Same-vendor peers are allowed a wider size spread, but not an unlimited one. */
+const SAME_VENDOR_MIN_RATIO = 0.25;
+const SAME_VENDOR_MAX_RATIO = 4;
+/** Enough same-vendor quotes to benchmark against the vendor alone. */
+const MIN_VENDOR_PEERS = 3;
+/** Below this, a metric is reported as having no usable comparables. */
+const MIN_SAMPLE = 3;
+
+function sameVendorAs(peer: DealMetrics, subjectVendors: string[]): boolean {
+  return subjectVendors.some((v) => v.toLowerCase().trim() === peer.vendorName.toLowerCase().trim());
+}
 
 export function isComparable(
   peer: DealMetrics,
   subjectVendors: string[],
   subjectHeadcount: number | null
 ): boolean {
-  const sameVendor = subjectVendors.some(
-    (v) => v.toLowerCase().trim() === peer.vendorName.toLowerCase().trim()
-  );
+  const sameVendor = sameVendorAs(peer, subjectVendors);
 
-  // A different vendor is only informative at a similar company size.
   if (!sameVendor) {
+    // A different vendor is only informative at a similar company size.
     if (!subjectHeadcount || !peer.headcount) return false;
     const ratio = peer.headcount / subjectHeadcount;
     return ratio >= 1 - HEADCOUNT_BAND && ratio <= 1 + HEADCOUNT_BAND;
@@ -104,49 +187,100 @@ export function isComparable(
   // Same vendor at a wildly different size says little about this quote.
   if (subjectHeadcount && peer.headcount) {
     const ratio = peer.headcount / subjectHeadcount;
-    return ratio >= 0.25 && ratio <= 4;
+    return ratio >= SAME_VENDOR_MIN_RATIO && ratio <= SAME_VENDOR_MAX_RATIO;
   }
 
   return true;
 }
 
-export interface MetricSummary {
-  metric: string;
-  unit: 'currency' | 'pepm';
-  count: number;
-  min: number;
-  median: number;
-  max: number;
+// ─── Summarizing ─────────────────────────────────────────────────────────────
+
+/** Linear-interpolated quantile, the same convention a spreadsheet uses. */
+export function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return NaN;
+  if (sorted.length === 1) return sorted[0];
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }
 
-function median(values: number[]): number {
+/**
+ * Drop points outside the usual 1.5x interquartile fence.
+ *
+ * This is what stops a mis-parsed $0.99 PEPM or a $319 outlier from being
+ * presented to a client as the edge of the market.
+ */
+export function trimOutliers(values: number[]): { kept: number[]; dropped: number } {
+  if (values.length < 4) return { kept: [...values].sort((a, b) => a - b), dropped: 0 };
   const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  const p25 = quantile(sorted, 0.25);
+  const p75 = quantile(sorted, 0.75);
+  const iqr = p75 - p25;
+  const low = p25 - 1.5 * iqr;
+  const high = p75 + 1.5 * iqr;
+  const kept = sorted.filter((v) => v >= low && v <= high);
+  return { kept, dropped: sorted.length - kept.length };
 }
 
-function summarize(
-  metric: string,
-  unit: MetricSummary['unit'],
-  values: (number | null)[]
-): MetricSummary | null {
-  const present = values.filter((v): v is number => typeof v === 'number' && v > 0);
-  if (present.length === 0) return null;
-  return {
-    metric,
-    unit,
-    count: present.length,
-    min: Math.min(...present),
-    median: Math.round(median(present) * 100) / 100,
-    max: Math.max(...present),
-  };
+export type PeerBasis = 'vendor' | 'size';
+
+export interface MetricSummary {
+  key: MetricKey;
+  metric: string;
+  unit: MetricDef['unit'];
+  /** Peers contributing after trimming. */
+  count: number;
+  /** Peers discarded as outliers. */
+  dropped: number;
+  median: number;
+  p25: number;
+  p75: number;
 }
 
 export interface BenchmarkContext {
   peers: BenchmarkPeer[];
   summaries: MetricSummary[];
-  /** Peer count for the same vendor, which the AI should weigh most heavily. */
+  basis: PeerBasis;
+  /** Plain description of the peer set, e.g. "6 UKG quotes". */
+  basisLabel: string;
   sameVendorCount: number;
+  subjectHeadcount: number | null;
+}
+
+function summarize(def: MetricDef, peers: DealMetrics[]): MetricSummary | null {
+  const raw = peers
+    .map((p) => def.of(p))
+    .filter((v): v is number => typeof v === 'number' && v > 0);
+
+  const { kept, dropped } = trimOutliers(raw);
+  if (kept.length < MIN_SAMPLE) return null;
+
+  const round = (v: number) => Math.round(v * 100) / 100;
+  return {
+    key: def.key,
+    metric: def.label,
+    unit: def.unit,
+    count: kept.length,
+    dropped,
+    median: round(quantile(kept, 0.5)),
+    p25: round(quantile(kept, 0.25)),
+    p75: round(quantile(kept, 0.75)),
+  };
+}
+
+function headcountRange(peers: DealMetrics[]): string {
+  const counts = peers
+    .map((p) => p.headcount)
+    .filter((h): h is number => typeof h === 'number')
+    .sort((a, b) => a - b);
+  if (counts.length === 0) return 'mixed sizes';
+  const lo = counts[0];
+  const hi = counts[counts.length - 1];
+  return lo === hi
+    ? `${lo.toLocaleString('en-US')} employees`
+    : `${lo.toLocaleString('en-US')}–${hi.toLocaleString('en-US')} employees`;
 }
 
 export function buildBenchmarkContext(
@@ -154,36 +288,62 @@ export function buildBenchmarkContext(
   subjectVendors: string[],
   subjectHeadcount: number | null
 ): BenchmarkContext {
-  const peers: BenchmarkPeer[] = allPeers
+  const comparable: BenchmarkPeer[] = allPeers
     .filter((p) => isComparable(p, subjectVendors, subjectHeadcount))
-    .map((p) => ({
-      ...p,
-      sameVendor: subjectVendors.some(
-        (v) => v.toLowerCase().trim() === p.vendorName.toLowerCase().trim()
-      ),
-    }));
+    .map((p) => ({ ...p, sameVendor: sameVendorAs(p, subjectVendors) }));
 
-  const summaries = [
-    summarize('Effective PEPM', 'pepm', peers.map((p) => p.effectivePepm)),
-    summarize('Annual software fees', 'currency', peers.map((p) => p.softwareAnnual)),
-    summarize('Implementation (one-time)', 'currency', peers.map((p) => p.implementationTotal)),
-    summarize('Year 1 total', 'currency', peers.map((p) => p.year1Total)),
-    summarize('3-year total', 'currency', peers.map((p) => p.threeYearTotal)),
-  ].filter((s): s is MetricSummary => s !== null);
+  const sameVendorPeers = comparable.filter((p) => p.sameVendor);
+
+  // Quotes for the same vendor are the sharpest comparison available; fall
+  // back to similar-sized deals only when there are too few of them.
+  const useVendorBasis = sameVendorPeers.length >= MIN_VENDOR_PEERS;
+  const peers = useVendorBasis ? sameVendorPeers : comparable;
+  const basis: PeerBasis = useVendorBasis ? 'vendor' : 'size';
+
+  const basisLabel = useVendorBasis
+    ? `${peers.length} past ${subjectVendors[0] || 'same-vendor'} quote${peers.length === 1 ? '' : 's'}`
+    : `${peers.length} deal${peers.length === 1 ? '' : 's'} at ${headcountRange(peers)}`;
+
+  const summaries = METRICS.map((def) => summarize(def, peers)).filter(
+    (s): s is MetricSummary => s !== null
+  );
 
   return {
     peers,
     summaries,
-    sameVendorCount: peers.filter((p) => p.sameVendor).length,
+    basis,
+    basisLabel,
+    sameVendorCount: sameVendorPeers.length,
+    subjectHeadcount,
   };
 }
 
-function money(value: number): string {
+// ─── Verdicts and formatting ─────────────────────────────────────────────────
+
+export type Verdict = 'above_market' | 'in_range' | 'below_market' | 'no_data';
+
+/** How far either side of the median still counts as the going rate. */
+const IN_RANGE_TOLERANCE = 0.1;
+
+export function verdictFor(subjectValue: number | null, summary: MetricSummary | null): Verdict {
+  if (summary === null || subjectValue === null || subjectValue <= 0) return 'no_data';
+  if (summary.median <= 0) return 'no_data';
+  const ratio = subjectValue / summary.median;
+  if (ratio > 1 + IN_RANGE_TOLERANCE) return 'above_market';
+  if (ratio < 1 - IN_RANGE_TOLERANCE) return 'below_market';
+  return 'in_range';
+}
+
+export function formatMetricValue(value: number, unit: MetricDef['unit']): string {
+  if (unit === 'pepm') return `$${value.toFixed(2)}`;
+  // Per-employee one-off costs are dollars, not rates.
   return `$${Math.round(value).toLocaleString('en-US')}`;
 }
 
-function rate(value: number): string {
-  return `$${value.toFixed(2)}`;
+/** The peer figure as the PDF should show it: a median and a typical band. */
+export function formatSummary(summary: MetricSummary): string {
+  const fmt = (v: number) => formatMetricValue(v, summary.unit);
+  return `median ${fmt(summary.median)} · typical ${fmt(summary.p25)}–${fmt(summary.p75)}`;
 }
 
 /** Render the context as a prompt block, or '' when there is nothing to say. */
@@ -192,27 +352,20 @@ export function formatBenchmarkContext(context: BenchmarkContext): string {
 
   const lines: string[] = [
     'BENCHMARK DATA FROM THE ADVISORY FIRM’S COMPLETED DEALS:',
-    `Based on ${context.peers.length} comparable vendor quote(s) from past projects` +
-      (context.sameVendorCount > 0
-        ? `, ${context.sameVendorCount} of them for this same vendor.`
-        : ' (no past deals with this specific vendor).'),
+    `Peer set: ${context.basisLabel}.` +
+      (context.basis === 'vendor'
+        ? ' These are quotes from this same vendor, which is the sharpest comparison available.'
+        : ' Too few past quotes exist for this vendor, so the comparison is against deals of a similar size.'),
+    'Every figure below is per employee, so company size is already accounted for. Do NOT compare raw totals.',
   ];
 
   for (const s of context.summaries) {
-    const fmt = s.unit === 'pepm' ? rate : money;
+    const fmt = (v: number) => formatMetricValue(v, s.unit);
     lines.push(
-      `- ${s.metric}: median ${fmt(s.median)}, range ${fmt(s.min)}–${fmt(s.max)} (n=${s.count})`
+      `- ${s.metric}: median ${fmt(s.median)}, typical range ${fmt(s.p25)}–${fmt(s.p75)} (n=${s.count}` +
+        (s.dropped > 0 ? `, ${s.dropped} outlier${s.dropped === 1 ? '' : 's'} excluded)` : ')')
     );
   }
-
-  lines.push(
-    'Headcounts in this peer set: ' +
-      (context.peers
-        .map((p) => p.headcount)
-        .filter((h): h is number => typeof h === 'number')
-        .sort((a, b) => a - b)
-        .join(', ') || 'not recorded')
-  );
 
   return lines.join('\n');
 }
@@ -261,6 +414,13 @@ export async function loadBenchmarkContext(params: {
   } catch (error) {
     // Benchmarks are a bonus layer; never fail a review because they're absent.
     console.error('[benchmarks] Could not load benchmark context:', error);
-    return { peers: [], summaries: [], sameVendorCount: 0 };
+    return {
+      peers: [],
+      summaries: [],
+      basis: 'size',
+      basisLabel: 'no comparable deals',
+      sameVendorCount: 0,
+      subjectHeadcount,
+    };
   }
 }

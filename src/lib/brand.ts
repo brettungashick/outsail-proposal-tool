@@ -109,6 +109,44 @@ export function verdictPill(verdict: string | null | undefined): Pill {
   return VERDICT_PILLS[(verdict || 'no_data').toLowerCase()] || VERDICT_PILLS.no_data;
 }
 
+/**
+ * Status chips for the value columns.
+ *
+ * A cost table is read by running an eye down a money column, and the cells
+ * that hold no money are the ones carrying risk: something folded into a
+ * bundle, something excluded outright, something nobody has priced yet. Each
+ * wears a chip that hugs its text, coloured by what it means, so the
+ * exceptions surface on a scan instead of having to be read. Green covers,
+ * amber is unresolved, orange is a gap the client will pay for elsewhere, grey
+ * is simply not applicable. The fills stay pale on purpose: these sit beside
+ * dollar figures and must not outweigh them.
+ */
+export const INCLUDED_CHIP: Pill = pill('Included', '#ECF6F0', '#2F7A52');
+export const PENDING_CHIP: Pill = pill('To be confirmed', '#FDF3DA', '#8A6414');
+export const EXCLUDED_CHIP: Pill = pill('Not included', '#FDEADD', '#B2541C');
+export const NEUTRAL_CHIP: Pill = pill('Not applicable', '#F1F3F6', '#5B6170');
+
+/**
+ * The chip a stored cell status wears, or null for a figure that needs none.
+ * 'currency' and 'hidden' fall through: a price speaks for itself.
+ */
+export function statusChip(status: string | null | undefined): Pill | null {
+  switch (status) {
+    case 'included':
+    case 'included_in_bundle':
+      return INCLUDED_CHIP;
+    case 'tbc':
+      return PENDING_CHIP;
+    case 'not_included':
+      return EXCLUDED_CHIP;
+    case 'na':
+      return NEUTRAL_CHIP;
+    default:
+      return null;
+  }
+}
+
 /** Shared copy so the two exports never drift apart. */
 export const EXPORT_FOOTER = 'OutSail · Proposal Review · Confidential';
 export const EXPORT_FOOTER_COMPARISON = 'OutSail · Proposal Comparison · Confidential';
+export const EXPORT_FOOTER_INCUMBENT = 'OutSail · Current vs. Proposed · Confidential';

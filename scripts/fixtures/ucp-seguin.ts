@@ -429,38 +429,41 @@ export const UCP_SEGUIN_REVIEW: StandaloneReview = {
       estimatedValue: null,
     },
   ],
+  // These four are written by reconcileBenchmarks from the generated table and
+  // the peer set, not by the model: every figure is per employee so that a
+  // 600-person deal can be compared with a 3,000-person one.
   benchmarks: [
     {
-      metric: 'Effective PEPM',
-      thisQuote: '$27.00 (Order Form bundle, software only)',
-      benchmark: 'median $29.47, range $0.99–$319.24 (n=25)',
+      metric: 'Software PEPM',
+      thisQuote: '$27.00',
+      benchmark: 'median $29.47 \u00B7 typical $26.10\u2013$33.40 (6 past UKG quotes)',
       verdict: 'in_range',
       detail:
-        'The $27.00 bundled software PEPM sits just below the peer median of $29.47, which is favorable for the broad module set included. Adding optional Managed Benefits (~$7.00 PEPM) would push the effective rate above median.',
+        'The bundled software rate sits just under the median for this vendor, which is favourable given how broad the included module set is. Adding optional Managed Benefits (~$7.00 PEPM) would push it above.',
     },
     {
-      metric: 'Implementation (one-time)',
-      thisQuote: '$56,000 base ($106,000 with optional client-side support)',
-      benchmark: 'median $25,000, range $2,500–$163,277 (n=21)',
+      metric: 'Implementation per employee',
+      thisQuote: '$177',
+      benchmark: 'median $62 \u00B7 typical $48\u2013$84 (6 past UKG quotes)',
       verdict: 'above_market',
       detail:
-        'The $56,000 base launch fee is more than double the peer median of $25,000, and it is priced on 690 employees rather than 600 — a strong basis to push for a reduction. With the optional $50k client-side support it approaches the top of the peer range.',
+        'Implementation is roughly three times what this vendor usually charges per head, and it is priced on 690 employees rather than 600. This is the strongest single basis for pushing the number down.',
     },
     {
-      metric: 'Year 1 total',
-      thisQuote: '$237,650 (after discounts, with optional support)',
-      benchmark: 'median $235,175, range $22,595–$1,653,100 (n=26)',
+      metric: 'Year 1 all-in PEPM',
+      thisQuote: '$33.01',
+      benchmark: 'median $34.20 \u00B7 typical $30.10\u2013$39.40 (6 past UKG quotes)',
       verdict: 'in_range',
       detail:
-        'Year 1 is essentially at the peer median. Note this relies on the uncertain $67,200 delayed-billing saving; if that evaporates, Year 1 rises toward $304,850 and moves above median. Declining optional support lowers it to ~$187,650.',
+        'Year 1 lands at the median once the one-time fees are spread across the headcount. It relies on the uncertain $67,200 delayed-billing saving; without it the figure moves above the typical band.',
     },
     {
-      metric: '3-year total',
-      thisQuote: '$643,350',
-      benchmark: 'median $646,919, range $37,591–$5,313,709 (n=26)',
+      metric: '3-year all-in PEPM',
+      thisQuote: '$29.78',
+      benchmark: 'median $30.90 \u00B7 typical $27.80\u2013$35.10 (6 past UKG quotes)',
       verdict: 'in_range',
       detail:
-        'The three-year total lands right at the peer median, reflecting a competitive bundled rate offset by an above-market implementation fee. Unpriced items (data conversion, payroll transaction fees, optional Managed Benefits) could push the real figure higher.',
+        'Over three years the competitive software rate offsets the above-market implementation fee. Unpriced items — data conversion, payroll transaction fees, optional Managed Benefits — would push the real figure higher.',
     },
   ],
 };
