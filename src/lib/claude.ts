@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import {
   ParsedProposal,
   AnalysisResult,
+  BenchmarkStat,
   ClarifyingQuestion,
   ComparisonTable,
   ProjectType,
@@ -10,6 +11,15 @@ import {
 } from '@/types';
 import { extractJsonPayload, repairTruncatedJson } from '@/lib/json-recovery';
 import { DocumentKind } from '@/lib/document-kind';
+import {
+  BenchmarkContext,
+  METRICS,
+  extractDealMetrics,
+  formatBenchmarkContext,
+  formatMetricValue,
+  formatSummary,
+  verdictFor,
+} from '@/lib/benchmark-context';
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY || '',
@@ -734,8 +744,10 @@ RULES FOR THE REVIEW:
 - NEVER invent a contract term that is not in the source document, and never state a benchmark figure that is not in the benchmark data below.
 ${
   hasBenchmarks
-    ? '- benchmarks: use ONLY the figures in the BENCHMARK DATA block below. Compare this quote against them for each metric where both sides exist. Keep the peer set anonymous — refer to "comparable deals", never to client names.'
-    : '- benchmarks: there is no benchmark data for this quote, so return a single entry with metric "Effective PEPM", verdict "no_data", and a detail explaining that this firm has no comparable completed deals on file yet. Do NOT invent market figures from general knowledge.'
+    ? `- benchmarks: the application recomputes "metric", "thisQuote", "benchmark" and "verdict" from the figures below after you reply, so those four fields are placeholders — spend your effort on "detail". Write one entry per metric named in the BENCHMARK DATA block, using that block's exact metric labels so the two line up.
+- Every benchmark figure is PER EMPLOYEE, so company size is already accounted for. Never compare raw totals, and never quote a figure that is not in the block.
+- In "detail", say what the gap means for this client in one or two sentences: why this quote sits where it does, and what it would take to move. Keep the peer set anonymous — "comparable deals" or "past quotes for this vendor", never client names.`
+    : '- benchmarks: there is no benchmark data for this quote, so return a single entry with metric "Software PEPM", verdict "no_data", and a detail explaining that this firm has no comparable completed deals on file yet. Do NOT invent market figures from general knowledge.'
 }`;
 }
 
@@ -748,9 +760,10 @@ ${
  */
 export async function generateStandaloneReview(
   parsedProposal: ParsedProposal,
-  options: { advisorContext?: string; benchmarkContext?: string } = {}
+  options: { advisorContext?: string; benchmarks?: BenchmarkContext } = {}
 ): Promise<StandaloneReviewResult> {
-  const { advisorContext, benchmarkContext } = options;
+  const { advisorContext, benchmarks } = options;
+  const benchmarkContext = benchmarks ? formatBenchmarkContext(benchmarks) : '';
   const vendorName = parsedProposal.vendorName;
   const targetHeadcount = medianHeadcount([parsedProposal]);
   const hasBenchmarks = !!benchmarkContext?.trim();
@@ -780,7 +793,44 @@ For "vendorNotes", use "${vendorName}" as the only key and record discrepancies,
 
   validateAndFixComparison(result, [parsedProposal], targetHeadcount);
   normalizeStandaloneReview(result);
+  if (benchmarks) reconcileBenchmarks(result, benchmarks);
   return result;
+}
+
+/**
+ * Replace the benchmark figures with ones computed from the generated table.
+ *
+ * The model is good at saying what a gap means and bad at dividing a total by
+ * a headcount, so it writes the interpretation and the server writes the
+ * numbers. Running the same extractor over this quote that produced the peer
+ * figures also guarantees both sides are measured on identical terms.
+ */
+function reconcileBenchmarks(result: StandaloneReviewResult, context: BenchmarkContext): void {
+  const subject = extractDealMetrics(result.comparisonTable)[0];
+  if (!subject) return;
+
+  const byLabel = new Map(
+    result.review.benchmarks.map((b) => [(b.metric || '').toLowerCase().trim(), b])
+  );
+
+  const reconciled: BenchmarkStat[] = [];
+  for (const def of METRICS) {
+    const summary = context.summaries.find((s) => s.key === def.key) ?? null;
+    const value = def.of(subject);
+    // Nothing to show when neither side has a figure.
+    if (summary === null && value === null) continue;
+
+    const existing = byLabel.get(def.label.toLowerCase());
+    reconciled.push({
+      metric: def.label,
+      thisQuote: value === null ? 'Not available' : formatMetricValue(value, def.unit),
+      benchmark: summary ? `${formatSummary(summary)} (${context.basisLabel})` : 'No comparables',
+      verdict: verdictFor(value, summary),
+      detail: existing?.detail || '',
+    });
+  }
+
+  if (reconciled.length > 0) result.review.benchmarks = reconciled;
 }
 
 /** Guarantee the review blocks exist and are arrays, whatever the model returned. */

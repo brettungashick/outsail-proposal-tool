@@ -9,10 +9,13 @@ import { ComparisonTable, TableSection, VendorValue } from '@/types';
 import { modeConfig, normalizeProjectType, vendorCountError } from '@/lib/project-mode';
 import { recalculateTable } from '@/lib/recalculate';
 import {
+  METRICS,
   buildBenchmarkContext,
   extractDealMetrics,
   formatBenchmarkContext,
   isComparable,
+  trimOutliers,
+  verdictFor,
   type DealMetrics,
 } from '@/lib/benchmark-context';
 
@@ -255,72 +258,191 @@ describe('isComparable', () => {
   });
 });
 
-describe('buildBenchmarkContext', () => {
-  const peers: DealMetrics[] = [
-    { vendorName: 'ADP', headcount: 480, effectivePepm: 9, softwareAnnual: 51840, implementationTotal: 18000, year1Total: 69840, threeYearTotal: 173520 },
-    { vendorName: 'ADP', headcount: 520, effectivePepm: 11, softwareAnnual: 68640, implementationTotal: 22000, year1Total: 90640, threeYearTotal: 227920 },
-    { vendorName: 'Rippling', headcount: 500, effectivePepm: 13, softwareAnnual: 78000, implementationTotal: 25000, year1Total: 103000, threeYearTotal: 259000 },
-    // Too far from 500 employees and a different vendor — should be excluded.
-    { vendorName: 'Gusto', headcount: 90, effectivePepm: 20, softwareAnnual: 21600, implementationTotal: 5000, year1Total: 26600, threeYearTotal: 69800 },
-  ];
+// ─── Size normalization ──────────────────────────────────────────────────────
 
-  it('keeps comparable peers and flags same-vendor ones', () => {
-    const context = buildBenchmarkContext(peers, ['ADP'], 500);
-    expect(context.peers).toHaveLength(3);
-    expect(context.peers.map((p) => p.vendorName)).not.toContain('Gusto');
-    expect(context.sameVendorCount).toBe(2);
+describe('size-normalized metrics', () => {
+  const deal = (headcount: number, impl: number, year1: number, threeYear: number): DealMetrics => ({
+    vendorName: 'ADP',
+    headcount,
+    effectivePepm: 10,
+    softwareAnnual: 60000,
+    implementationTotal: impl,
+    year1Total: year1,
+    threeYearTotal: threeYear,
   });
 
-  it('summarizes each metric with a median and a range', () => {
-    const context = buildBenchmarkContext(peers, ['ADP'], 500);
-    const pepm = context.summaries.find((s) => s.metric === 'Effective PEPM');
-    expect(pepm).toMatchObject({ count: 3, min: 9, median: 11, max: 13, unit: 'pepm' });
+  const metric = (key: string) => METRICS.find((m) => m.key === key)!;
 
-    const year1 = context.summaries.find((s) => s.metric === 'Year 1 total');
-    expect(year1?.count).toBe(3);
-    expect(year1?.min).toBe(69840);
-    expect(year1?.max).toBe(103000);
+  it('puts implementation on a per-employee basis', () => {
+    // A bigger company paying more in total is not paying more per head.
+    const small = metric('implementation_per_employee').of(deal(200, 20000, 80000, 200000));
+    const large = metric('implementation_per_employee').of(deal(2000, 200000, 800000, 2000000));
+    expect(small).toBe(100);
+    expect(large).toBe(100);
   });
 
-  it('drops metrics that no peer reported instead of summarizing zeroes', () => {
-    const sparse: DealMetrics[] = [
-      { vendorName: 'ADP', headcount: 500, effectivePepm: 10, softwareAnnual: 60000, implementationTotal: null, year1Total: null, threeYearTotal: null },
-    ];
-    const context = buildBenchmarkContext(sparse, ['ADP'], 500);
-    expect(context.summaries.map((s) => s.metric)).toEqual([
-      'Effective PEPM',
-      'Annual software fees',
-    ]);
+  it('expresses Year 1 and three-year totals as all-in PEPM', () => {
+    const d = deal(500, 20000, 90000, 240000);
+    expect(metric('year1_pepm').of(d)).toBe(15); // 90,000 / 500 / 12
+    expect(metric('three_year_pepm').of(d)).toBeCloseTo(13.33, 2); // 240,000 / 500 / 36
   });
 
-  it('returns an empty context when nothing is comparable', () => {
-    const context = buildBenchmarkContext(peers, ['Workday'], null);
-    expect(context.peers).toEqual([]);
-    expect(context.summaries).toEqual([]);
-    expect(context.sameVendorCount).toBe(0);
+  it('returns null rather than dividing by a missing headcount', () => {
+    const d = { ...deal(500, 20000, 90000, 240000), headcount: null };
+    expect(metric('implementation_per_employee').of(d)).toBeNull();
+    expect(metric('year1_pepm').of(d)).toBeNull();
+    expect(metric('three_year_pepm').of(d)).toBeNull();
   });
 });
 
-describe('formatBenchmarkContext', () => {
-  it('renders a prompt block naming the peer count and same-vendor count', () => {
-    const context = buildBenchmarkContext(
-      [
-        { vendorName: 'ADP', headcount: 480, effectivePepm: 9, softwareAnnual: 51840, implementationTotal: 18000, year1Total: 69840, threeYearTotal: 173520 },
-        { vendorName: 'ADP', headcount: 520, effectivePepm: 11, softwareAnnual: 68640, implementationTotal: 22000, year1Total: 90640, threeYearTotal: 227920 },
-      ],
-      ['ADP'],
-      500
-    );
+// ─── Outlier trimming ────────────────────────────────────────────────────────
 
-    const text = formatBenchmarkContext(context);
-    expect(text).toContain('2 comparable vendor quote(s)');
-    expect(text).toContain('2 of them for this same vendor');
-    expect(text).toContain('Effective PEPM: median $10.00, range $9.00–$11.00 (n=2)');
-    expect(text).toContain('480, 520');
+describe('trimOutliers', () => {
+  it('drops the far tails that made the old range absurd', () => {
+    // The $0.99 and $319.24 that showed up as the edges of "the market".
+    const values = [0.99, 24, 26, 27, 28, 29, 30, 31, 33, 319.24];
+    const { kept, dropped } = trimOutliers(values);
+    expect(kept).not.toContain(0.99);
+    expect(kept).not.toContain(319.24);
+    expect(dropped).toBe(2);
+    expect(kept[0]).toBeGreaterThan(20);
+  });
+
+  it('leaves a tight set untouched', () => {
+    const values = [26, 27, 28, 29, 30];
+    expect(trimOutliers(values).dropped).toBe(0);
+  });
+
+  it('does not trim a sample too small to judge', () => {
+    const { kept, dropped } = trimOutliers([1, 500, 3]);
+    expect(dropped).toBe(0);
+    expect(kept).toEqual([1, 3, 500]);
+  });
+});
+
+// ─── Peer selection ──────────────────────────────────────────────────────────
+
+function peer(vendorName: string, headcount: number, pepm: number): DealMetrics {
+  return {
+    vendorName,
+    headcount,
+    effectivePepm: pepm,
+    softwareAnnual: pepm * headcount * 12,
+    implementationTotal: headcount * 50,
+    year1Total: pepm * headcount * 12 + headcount * 50,
+    threeYearTotal: pepm * headcount * 36 + headcount * 50,
+  };
+}
+
+describe('buildBenchmarkContext', () => {
+  it('prefers same-vendor quotes once there are enough of them', () => {
+    const peers = [
+      peer('ADP', 480, 9),
+      peer('ADP', 520, 11),
+      peer('ADP', 1400, 10),
+      peer('Rippling', 500, 13),
+      peer('Gusto', 510, 15),
+    ];
+    const context = buildBenchmarkContext(peers, ['ADP'], 500);
+
+    expect(context.basis).toBe('vendor');
+    expect(context.peers).toHaveLength(3);
+    expect(context.peers.every((p) => p.vendorName === 'ADP')).toBe(true);
+    expect(context.basisLabel).toContain('ADP');
+  });
+
+  it('falls back to similar-sized deals when the vendor is new to the firm', () => {
+    const peers = [peer('ADP', 480, 9), peer('Rippling', 500, 13), peer('Gusto', 510, 15)];
+    const context = buildBenchmarkContext(peers, ['Workday'], 500);
+
+    expect(context.basis).toBe('size');
+    expect(context.peers).toHaveLength(3);
+    expect(context.basisLabel).toMatch(/employees/);
+  });
+
+  it('excludes a same-vendor deal at a wildly different scale', () => {
+    const peers = [peer('ADP', 480, 9), peer('ADP', 520, 11), peer('ADP', 40, 30)];
+    const context = buildBenchmarkContext(peers, ['ADP'], 500);
+    expect(context.peers.map((p) => p.headcount)).not.toContain(40);
+  });
+
+  it('reports a median with a typical band rather than a min and max', () => {
+    const peers = [8, 9, 10, 11, 12, 13].map((pepm, i) => peer('ADP', 480 + i * 10, pepm));
+    const context = buildBenchmarkContext(peers, ['ADP'], 500);
+    const software = context.summaries.find((s) => s.key === 'software_pepm')!;
+
+    expect(software.median).toBeCloseTo(10.5, 2);
+    expect(software.p25).toBeLessThan(software.median);
+    expect(software.p75).toBeGreaterThan(software.median);
+    expect(software).not.toHaveProperty('min');
+    expect(software).not.toHaveProperty('max');
+  });
+
+  it('withholds a metric with too few comparables to mean anything', () => {
+    const peers = [peer('ADP', 500, 10), peer('ADP', 505, 11)];
+    const context = buildBenchmarkContext(peers, ['ADP'], 500);
+    // Two peers is not a market; the basis falls back and nothing is reported.
+    expect(context.summaries).toEqual([]);
+  });
+
+  it('returns an empty context when nothing is comparable', () => {
+    const peers = [peer('ADP', 90, 20), peer('Gusto', 80, 22)];
+    const context = buildBenchmarkContext(peers, ['Workday'], 500);
+    expect(context.peers).toEqual([]);
+    expect(context.summaries).toEqual([]);
+  });
+});
+
+// ─── Verdicts ────────────────────────────────────────────────────────────────
+
+describe('verdictFor', () => {
+  const summary = {
+    key: 'software_pepm' as const,
+    metric: 'Software PEPM',
+    unit: 'pepm' as const,
+    count: 6,
+    dropped: 0,
+    median: 10,
+    p25: 9,
+    p75: 11,
+  };
+
+  it('calls a quote near the median in range', () => {
+    expect(verdictFor(10, summary)).toBe('in_range');
+    expect(verdictFor(10.9, summary)).toBe('in_range');
+    expect(verdictFor(9.1, summary)).toBe('in_range');
+  });
+
+  it('flags a quote meaningfully above or below the median', () => {
+    expect(verdictFor(12, summary)).toBe('above_market');
+    expect(verdictFor(8, summary)).toBe('below_market');
+  });
+
+  it('reports no data rather than guessing', () => {
+    expect(verdictFor(null, summary)).toBe('no_data');
+    expect(verdictFor(10, null)).toBe('no_data');
+    expect(verdictFor(0, summary)).toBe('no_data');
+  });
+});
+
+// ─── Prompt block ────────────────────────────────────────────────────────────
+
+describe('formatBenchmarkContext', () => {
+  it('names the peer basis and states that figures are per employee', () => {
+    const peers = [8, 9, 10, 11, 12, 13].map((pepm, i) => peer('ADP', 480 + i * 10, pepm));
+    const text = formatBenchmarkContext(buildBenchmarkContext(peers, ['ADP'], 500));
+
+    expect(text).toContain('ADP');
+    expect(text).toMatch(/per employee/i);
+    expect(text).toContain('Software PEPM: median');
+    expect(text).toContain('typical range');
+    // The old format quoted an unusable min-to-max span.
+    expect(text).not.toMatch(/range \$0\.\d\d–/);
   });
 
   it('returns an empty string when there is nothing to compare, so the prompt omits the block', () => {
-    expect(formatBenchmarkContext({ peers: [], summaries: [], sameVendorCount: 0 })).toBe('');
+    const empty = buildBenchmarkContext([], ['ADP'], 500);
+    expect(formatBenchmarkContext(empty)).toBe('');
   });
 });
 

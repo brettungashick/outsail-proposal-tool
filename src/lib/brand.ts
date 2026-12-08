@@ -109,6 +109,12 @@ export function verdictPill(verdict: string | null | undefined): Pill {
   return VERDICT_PILLS[(verdict || 'no_data').toLowerCase()] || VERDICT_PILLS.no_data;
 }
 
+/**
+ * Marks a value the vendor already covers. Deliberately quiet — it should read
+ * as a small reassurance beside a dollar figure, not compete with one.
+ */
+export const INCLUDED_CHIP: Pill = pill('Included', '#ECF6F0', '#2F7A52');
+
 /** Shared copy so the two exports never drift apart. */
 export const EXPORT_FOOTER = 'OutSail · Proposal Review · Confidential';
 export const EXPORT_FOOTER_COMPARISON = 'OutSail · Proposal Comparison · Confidential';

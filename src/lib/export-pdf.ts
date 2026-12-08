@@ -5,6 +5,7 @@ import {
   BRAND,
   EXPORT_FOOTER,
   EXPORT_FOOTER_COMPARISON,
+  INCLUDED_CHIP,
   Pill,
   Rgb,
   impactPill,
@@ -332,6 +333,54 @@ function drawPill(ctx: Ctx, x: number, y: number, pill: Pill): number {
   return w;
 }
 
+/**
+ * Is this value something the vendor already covers, rather than a price?
+ * Read from the stored status where there is one, since the display string is
+ * advisor-editable.
+ */
+function isIncludedValue(value: { status?: string; display?: string } | undefined): boolean {
+  if (!value) return false;
+  if (value.status) return value.status === 'included' || value.status === 'included_in_bundle';
+  const display = (value.display || '').toLowerCase().trim();
+  return display === 'included' || display === 'included in bundle';
+}
+
+/** autoTable normalizes padding to an object, but the type still allows a number. */
+function padding(styles: Partial<Styles>, side: 'top' | 'right'): number {
+  const pad = styles.cellPadding;
+  if (typeof pad === 'number') return pad;
+  const value = (pad as Record<string, number> | undefined)?.[side];
+  return typeof value === 'number' ? value : 0;
+}
+
+/**
+ * Draw a quiet green chip behind an "Included" value.
+ *
+ * Called from willDrawCell so autoTable paints the text over it afterwards.
+ * The chip hugs the text rather than filling the row: these cells sit in a
+ * money column, and a full-width band would read as a total.
+ */
+function drawIncludedChip(ctx: Ctx, data: CellHookData) {
+  const { doc } = ctx;
+  const label = data.cell.text.join(' ').trim();
+  if (!label) return;
+
+  const fontSize = data.cell.styles.fontSize || 8;
+  ctx.font.set(doc, 'regular');
+  doc.setFontSize(fontSize);
+  const textWidth = doc.getTextWidth(label);
+
+  const padX = 2.1;
+  const height = fontSize * 0.3528 * 1.45 + 1.1;
+  // Values are right-aligned, so the chip grows leftwards from the padding.
+  const right = data.cell.x + data.cell.width - padding(data.cell.styles, 'right');
+  const x = right - textWidth - padX;
+  const y = data.cell.y + padding(data.cell.styles, 'top') - 1;
+
+  setColor(doc, 'fill', INCLUDED_CHIP.bg);
+  doc.roundedRect(x, y, textWidth + padX * 2, height, 1.6, 1.6, 'F');
+}
+
 // ─── Table styling ───────────────────────────────────────────────────────────
 
 /**
@@ -434,6 +483,11 @@ function costSectionTable(
     margin: { left: MARGIN, right: MARGIN, top: PAGE_TOP + 4, bottom: PAGE_H - CONTENT_BOTTOM },
     rowPageBreak: 'avoid',
     didDrawPage: (data) => drawContinued(ctx, section.name, data.pageNumber),
+    willDrawCell: (data) => {
+      if (data.section !== 'body' || data.column.index === 0) return;
+      const value = section.rows[data.row.index]?.values?.[data.column.index - 1];
+      if (isIncludedValue(value)) drawIncludedChip(ctx, data);
+    },
     didParseCell: (data) => {
       // headStyles wins over columnStyles for head cells, so the money
       // columns need their alignment restored here or the labels sit left
@@ -456,6 +510,8 @@ function costSectionTable(
         data.cell.styles.fillColor = BRAND.tint;
         data.cell.styles.textColor = BRAND.navy;
         data.cell.styles.fontStyle = 'bold';
+      } else if (data.column.index > 0 && isIncludedValue(section.rows[data.row.index]?.values?.[data.column.index - 1])) {
+        data.cell.styles.textColor = INCLUDED_CHIP.text;
       } else if (kind === 'pepm') {
         data.cell.styles.textColor = BRAND.muted;
         data.cell.styles.fontSize = Math.max(6, fontSize - 0.8);
@@ -633,7 +689,7 @@ function drawFindings(ctx: Ctx, title: string, findings: ReviewFinding[]): void 
 function benchmarksTable(review: StandaloneReview): TableBuild {
   return (ctx, fontSize, startY) => ({
     startY,
-    head: [['METRIC', 'THIS QUOTE', 'COMPARABLE DEALS', 'READ']],
+    head: [['METRIC', 'THIS QUOTE', 'PEER BENCHMARK', 'READ']],
     body: review.benchmarks.map((b) => [
       text(ctx, b.metric || ''),
       text(ctx, b.thisQuote || '\u2014'),
