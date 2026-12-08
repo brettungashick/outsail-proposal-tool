@@ -30,6 +30,15 @@ import {
   COMPARISON_VENDOR_COLORS,
   COMPARISON_VENDOR_NOTES,
 } from './fixtures/comparison';
+import {
+  INCUMBENT_CLIENT_NAME,
+  INCUMBENT_NEXT_STEPS,
+  INCUMBENT_PROJECT_NAME,
+  INCUMBENT_STANDARDIZATION_NOTES,
+  INCUMBENT_TABLE,
+  INCUMBENT_VENDOR_COLORS,
+  INCUMBENT_VENDOR_NOTES,
+} from './fixtures/vs-incumbent';
 
 const outDir = process.argv[2];
 const label = process.argv[3] || 'export';
@@ -77,6 +86,19 @@ const comparisonArgs = [
   COMPARISON_VENDOR_COLORS,
 ] as const;
 
+/** Today's spend against a proposal, where the delta rows are the document. */
+const incumbentArgs = [
+  INCUMBENT_TABLE,
+  INCUMBENT_STANDARDIZATION_NOTES,
+  INCUMBENT_VENDOR_NOTES,
+  INCUMBENT_NEXT_STEPS,
+  [],
+  INCUMBENT_PROJECT_NAME,
+  null,
+  INCUMBENT_CLIENT_NAME,
+  INCUMBENT_VENDOR_COLORS,
+] as const;
+
 async function main() {
   // The exporters' arity grew with the restyle (clientName); spreading keeps
   // this script working against both the old and new signatures.
@@ -87,6 +109,10 @@ async function main() {
   const comparisonPdf = (generatePdfBuffer as (...a: unknown[]) => Buffer)(...comparisonArgs);
   fs.writeFileSync(path.join(outDir, `${label}-comparison.pdf`), comparisonPdf);
   console.log(`${label}-comparison.pdf  ${(comparisonPdf.length / 1024).toFixed(1)} KB`);
+
+  const incumbentPdf = (generatePdfBuffer as (...a: unknown[]) => Buffer)(...incumbentArgs);
+  fs.writeFileSync(path.join(outDir, `${label}-incumbent.pdf`), incumbentPdf);
+  console.log(`${label}-incumbent.pdf  ${(incumbentPdf.length / 1024).toFixed(1)} KB`);
 
   const xlsxResult = (generateExcelBuffer as (...a: unknown[]) => Buffer | Promise<Buffer>)(...args);
   const xlsx = await Promise.resolve(xlsxResult);

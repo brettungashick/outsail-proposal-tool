@@ -5,10 +5,11 @@ import {
   BRAND,
   EXPORT_FOOTER,
   EXPORT_FOOTER_COMPARISON,
-  INCLUDED_CHIP,
+  EXPORT_FOOTER_INCUMBENT,
   Pill,
   Rgb,
   impactPill,
+  statusChip,
   verdictPill,
 } from '@/lib/brand';
 import { FontSetup, registerInter } from '@/lib/pdf-font';
@@ -216,7 +217,10 @@ function summaryStrip(table: ComparisonTable, inks: VendorInk[]): SummaryStrip {
   if (table.vendors.length > 1) {
     table.vendors.forEach((vendor, i) => {
       const display = totalDisplay(table, 'total3yr', i) ?? totalDisplay(table, 'year1', i);
-      if (display) cards.push({ label: vendor, value: display, ink: inks[i] });
+      // Which column is today's spend has to be obvious, or every figure
+      // beside it is being compared against nothing in particular.
+      const label = i === table.incumbentIndex ? `${vendor} (current)` : vendor;
+      if (display) cards.push({ label, value: display, ink: inks[i] });
     });
     return { caption: '3-Year Total', cards: cards.slice(0, 5) };
   }
@@ -334,15 +338,43 @@ function drawPill(ctx: Ctx, x: number, y: number, pill: Pill): number {
 }
 
 /**
- * Is this value something the vendor already covers, rather than a price?
- * Read from the stored status where there is one, since the display string is
- * advisor-editable.
+ * The chip this value wears, or null if it is a figure that needs none.
+ *
+ * The stored status is authoritative. Matching on the display string is only a
+ * fallback for rows written before statuses existed, and it stays conservative
+ * for that reason: an advisor can edit a display string to anything, so only
+ * the exact phrases the app itself produces are recognised.
  */
-function isIncludedValue(value: { status?: string; display?: string } | undefined): boolean {
-  if (!value) return false;
-  if (value.status) return value.status === 'included' || value.status === 'included_in_bundle';
-  const display = (value.display || '').toLowerCase().trim();
-  return display === 'included' || display === 'included in bundle';
+export function chipFor(value: { status?: string; display?: string } | undefined): Pill | null {
+  if (!value) return null;
+  const display = value.display || '';
+  // A chip marks the absence of a figure. A conditional rate like "$100 per
+  // employee" is stored as unconfirmed because its total depends on headcount,
+  // but it is still a price, and wrapping a price in a pending chip tells the
+  // reader the opposite of what the cell says.
+  if (/\d/.test(display)) return null;
+  if (value.status) return statusChip(value.status);
+  return statusChip(inferStatus(display));
+}
+
+const INFERRED_STATUS: Record<string, string> = {
+  included: 'included',
+  'included in bundle': 'included_in_bundle',
+  tbd: 'tbc',
+  'to be confirmed': 'tbc',
+  'to be determined': 'tbc',
+  'not included': 'not_included',
+  excluded: 'not_included',
+  'n/a': 'na',
+  'not applicable': 'na',
+  baseline: 'na',
+  'already implemented': 'na',
+};
+
+function inferStatus(display: string): string | null {
+  // An unconfirmed figure is marked with a trailing asterisk, which is not
+  // part of the phrase.
+  return INFERRED_STATUS[display.toLowerCase().trim().replace(/\*+$/, '').trim()] ?? null;
 }
 
 /** autoTable normalizes padding to an object, but the type still allows a number. */
@@ -354,13 +386,13 @@ function padding(styles: Partial<Styles>, side: 'top' | 'right'): number {
 }
 
 /**
- * Draw a quiet green chip behind an "Included" value.
+ * Draw a chip behind a value that is not a price.
  *
  * Called from willDrawCell so autoTable paints the text over it afterwards.
  * The chip hugs the text rather than filling the row: these cells sit in a
  * money column, and a full-width band would read as a total.
  */
-function drawIncludedChip(ctx: Ctx, data: CellHookData) {
+function drawStatusChip(ctx: Ctx, data: CellHookData, chip: Pill) {
   const { doc } = ctx;
   const label = data.cell.text.join(' ').trim();
   if (!label) return;
@@ -377,7 +409,7 @@ function drawIncludedChip(ctx: Ctx, data: CellHookData) {
   const x = right - textWidth - padX;
   const y = data.cell.y + padding(data.cell.styles, 'top') - 1;
 
-  setColor(doc, 'fill', INCLUDED_CHIP.bg);
+  setColor(doc, 'fill', chip.bg);
   doc.roundedRect(x, y, textWidth + padX * 2, height, 1.6, 1.6, 'F');
 }
 
@@ -448,11 +480,14 @@ function lastY(doc: jsPDF): number {
 
 // ─── Cost table ──────────────────────────────────────────────────────────────
 
-type RowKind = 'data' | 'pepm' | 'subtotal' | 'grand';
+type RowKind = 'data' | 'pepm' | 'delta' | 'subtotal' | 'grand';
 
 function rowKind(row: TableRow, sectionName: string): RowKind {
   if (sectionName === 'Totals' && row.id === 'total3yr') return 'grand';
   if (row.isSubtotal || row.isSectionSubtotal) return 'subtotal';
+  // In a vs-incumbent table the difference against today's spend is the answer
+  // the client is reading for, so it carries weight a plain cost row does not.
+  if (row.isDelta) return 'delta';
   if (row.isPepm) return 'pepm';
   return 'data';
 }
@@ -474,7 +509,12 @@ function costSectionTable(
       ...row.values.map((v) => text(ctx, v?.display ?? '')),
     ]) as RowInput[],
     theme: 'plain',
-    styles: { ...baseStyles(ctx), fontSize, textColor: BRAND.body },
+    styles: {
+      ...baseStyles(ctx),
+      fontSize,
+      textColor: BRAND.body,
+      cellPadding: { top: rowPadding(fontSize), right: 3, bottom: rowPadding(fontSize), left: 3 },
+    },
     headStyles: headStyles(ctx),
     columnStyles: {
       0: { cellWidth: 95 },
@@ -485,8 +525,12 @@ function costSectionTable(
     didDrawPage: (data) => drawContinued(ctx, section.name, data.pageNumber),
     willDrawCell: (data) => {
       if (data.section !== 'body' || data.column.index === 0) return;
-      const value = section.rows[data.row.index]?.values?.[data.column.index - 1];
-      if (isIncludedValue(value)) drawIncludedChip(ctx, data);
+      // Total rows carry their own fill, and a pale chip on navy reads as a
+      // smudge. They hold figures anyway.
+      const kind = kinds[data.row.index];
+      if (kind === 'grand' || kind === 'subtotal') return;
+      const chip = chipFor(section.rows[data.row.index]?.values?.[data.column.index - 1]);
+      if (chip) drawStatusChip(ctx, data, chip);
     },
     didParseCell: (data) => {
       // headStyles wins over columnStyles for head cells, so the money
@@ -510,13 +554,19 @@ function costSectionTable(
         data.cell.styles.fillColor = BRAND.tint;
         data.cell.styles.textColor = BRAND.navy;
         data.cell.styles.fontStyle = 'bold';
-      } else if (data.column.index > 0 && isIncludedValue(section.rows[data.row.index]?.values?.[data.column.index - 1])) {
-        data.cell.styles.textColor = INCLUDED_CHIP.text;
+      } else if (data.column.index > 0 && chipFor(section.rows[data.row.index]?.values?.[data.column.index - 1])) {
+        const chip = chipFor(section.rows[data.row.index]?.values?.[data.column.index - 1]);
+        if (chip) data.cell.styles.textColor = chip.text;
+        if (kind === 'delta') data.cell.styles.fontStyle = emphasis(ctx);
+      } else if (kind === 'delta') {
+        data.cell.styles.textColor = BRAND.navy;
+        data.cell.styles.fontStyle = emphasis(ctx);
       } else if (kind === 'pepm') {
         data.cell.styles.textColor = BRAND.muted;
         data.cell.styles.fontSize = Math.max(6, fontSize - 0.8);
         if (data.column.index === 0) {
-          data.cell.styles.cellPadding = { top: 1.8, right: 3, bottom: 1.8, left: 9 };
+          const pad = Math.max(1.2, rowPadding(fontSize) - 0.8);
+          data.cell.styles.cellPadding = { top: pad, right: 3, bottom: pad, left: 9 };
         }
       }
     },
@@ -565,13 +615,34 @@ function drawCostSections(
   for (const section of table.sections) {
     const build = costSectionTable(section, table, inks);
 
-    if (!fitsOnOnePage(ctx, build, FIT_SIZES[0], y + HEADING_HEIGHT)) {
-      doc.addPage();
-      y = PAGE_TOP;
+    // Will it fit where it stands, at any size the ladder offers? Testing only
+    // the largest size sent a section needing half a point less to a fresh
+    // page and abandoned most of the page it left behind.
+    let size = FIT_SIZES.find((candidate) =>
+      fitsOnOnePage(ctx, build, candidate, y + HEADING_HEIGHT)
+    );
+
+    if (size === undefined) {
+      // It will not fit whole. Keeping a section intact is worth a page break
+      // only when there is little page left to lose: a section taller than the
+      // space remaining would otherwise strand a third of a page of white and
+      // begin again below it, which reads as a fault rather than as room to
+      // breathe. Past that, let it flow from here - the rows reach the reader
+      // either way, under a heading that says "continued".
+      if (CONTENT_BOTTOM - y <= MAX_ABANDONED) {
+        doc.addPage();
+        y = PAGE_TOP;
+        size = FIT_SIZES.find((candidate) =>
+          fitsOnOnePage(ctx, build, candidate, y + HEADING_HEIGHT)
+        );
+      }
+      // A section taller than a whole page breaks at any size, so set it in
+      // the comfortable one.
+      size ??= FIT_SIZES[0];
     }
 
     const tableY = sectionHeading(ctx, section.name, y, 0);
-    y = renderFitted(ctx, build, tableY) + 1;
+    y = renderAt(ctx, build, size, tableY) + 1;
   }
 
   return y;
@@ -593,6 +664,28 @@ type TableBuild = (ctx: Ctx, fontSize: number, startY: number) => UserOptions;
 
 /** Type sizes tried in order; the last is the floor. */
 const FIT_SIZES = [8, 7.4, 6.9, 6.5];
+
+/**
+ * How much empty page a break may leave behind before it costs more than the
+ * mid-section split it avoids. A third of the content height: under that the
+ * gap reads as spacing, over it the page reads as unfinished.
+ */
+const MAX_ABANDONED = (CONTENT_BOTTOM - PAGE_TOP) / 3;
+
+/**
+ * Vertical cell padding for a given type size.
+ *
+ * Padding, not type, is where a dense cost table spends its height: fifteen
+ * rows at the full size carry more millimetres of padding than of text. Holding
+ * it fixed while the type stepped down left the fit ladder nearly inert - all
+ * four steps together recovered a tenth of the table's height, so a section
+ * that overran by a little still lost a whole page and left most of the
+ * previous one blank. Bringing the padding down with the type makes a step
+ * actually buy a step. The floor keeps the densest table from closing up.
+ */
+function rowPadding(fontSize: number): number {
+  return Math.max(1.7, 2.6 - (FIT_SIZES[0] - fontSize));
+}
 
 /**
  * Does this table fit on one page at this size?
@@ -619,6 +712,12 @@ function fitsOnOnePage(ctx: Ctx, build: TableBuild, fontSize: number, startY: nu
     console.error('[pdf] could not measure table fit:', error);
     return true;
   }
+}
+
+/** Draw a table at a size already chosen, and report where it ended. */
+function renderAt(ctx: Ctx, build: TableBuild, fontSize: number, startY: number): number {
+  autoTable(ctx.doc, build(ctx, fontSize, startY));
+  return lastY(ctx.doc) + 9;
 }
 
 /**
@@ -917,19 +1016,27 @@ export function generatePdfBuffer(
 ): Buffer {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const font = registerInter(doc);
+  // Three documents share this renderer. A single quote is a review; a table
+  // carrying a column for today's spend is a current-vs-proposed; anything else
+  // is a straight side-by-side.
   const isReview = !!review;
+  const isIncumbent = !isReview && comparisonData.incumbentIndex !== undefined;
 
   const ctx: Ctx = {
     doc,
     font,
-    footerLabel: isReview ? EXPORT_FOOTER : EXPORT_FOOTER_COMPARISON,
+    footerLabel: isReview
+      ? EXPORT_FOOTER
+      : isIncumbent
+        ? EXPORT_FOOTER_INCUMBENT
+        : EXPORT_FOOTER_COMPARISON,
   };
 
   const inks = vendorInks(comparisonData.vendors, vendorColors);
 
   let y = drawHeader(
     ctx,
-    isReview ? 'Proposal Review' : 'Proposal Comparison',
+    isReview ? 'Proposal Review' : isIncumbent ? 'Current vs. Proposed' : 'Proposal Comparison',
     clientName || projectName,
     comparisonData.normalizedHeadcount
   );
